@@ -124,7 +124,8 @@ pub struct Host {
     pub identities: Vec<Identity>,
     #[serde(default)]
     pub forwards: Vec<Forward>,
-    /// Optional jump host id — reserved; not yet honoured by the transport.
+    /// Jump host, OpenSSH ProxyJump style: `[user@]host[:port]`. The connect
+    /// dialog prefills it; the transport runs the session through it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump_host: Option<String>,
 }

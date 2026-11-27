@@ -137,6 +137,12 @@ export function HostEditor({
             />
             <L>port</L>
             <N value={draft.port} onChange={(v) => patch({ port: v })} />
+            <L>jump</L>
+            <T
+              value={draft.jump_host ?? ""}
+              onChange={(v) => patch({ jump_host: v.trim() || null })}
+              placeholder="user@bastion:22 (optional)"
+            />
             <L>os</L>
             <T value={draft.os} onChange={(v) => patch({ os: v })} placeholder="ubuntu 22.04" />
             <L>environment</L>

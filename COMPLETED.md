@@ -2290,7 +2290,7 @@ Ordered by what it costs to not have.
 | 2.2 | **No `mlock`/`VirtualLock`.** Memory is zeroized but not page-locked. | §12.3 | A derived key can reach the page file. Needs platform bindings `core-store` does not have. |
 | 2.3 | **No OS-keychain convenience wrap.** | §12.3 | D-22. Deliberate. The master password is typed every unlock (15-min idle timeout). Adding the wrap later is additive; an unopenable vault has no recovery, so this is the safe direction to be incomplete in. |
 | 2.4 | **No keyboard-interactive/MFA.** Agent auth is done (Phase 18). | — | Not started. |
-| 2.5 | **No jump hosts.** `Host::jump_host` is in the model and always `None`. | — | Nothing reads it. |
+| 2.5 | ~~No jump hosts.~~ **Done:** ProxyJump-style `[user@]host[:port]` in the connect dialog and host editor (`Host::jump_host`). The target's session runs in a `direct-tcpip` channel on the bastion (`Transport::connect_via`), its host key verified as for a direct connection; the bastion gets key and agent auth only, never the target's password; a route through a bastion is its own pool entry. Live test `tests/live_jump.rs`. One hop only. | — | — |
 
 ### 3. Features with no surface yet
 

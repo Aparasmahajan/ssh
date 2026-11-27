@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use opspilot_core_ssh::hostkey::HostKeyPolicy;
-use opspilot_core_ssh::transport::{AuthMethod, Endpoint, SshError, Transport};
+use opspilot_core_ssh::transport::{AuthMethod, Endpoint, SshError, Timeouts, Transport};
 use opspilot_core_ssh::{Entry, EntryKind};
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,42 @@ pub struct ConnectRequest {
     pub auth: AuthSpec,
     /// "strict" | "accept-new" | "verify-only". Defaults to accept-new.
     pub host_key_policy: Option<String>,
+    /// Jump host, OpenSSH ProxyJump style: `[user@]host[:port]`. The user
+    /// defaults to the target's, the port to 22.
+    #[serde(default)]
+    pub jump: Option<String>,
+}
+
+/// `[user@]host[:port]`, defaults filled from the target. `None` for an empty
+/// spec; an error for one that does not parse, rather than a guess.
+fn parse_jump(spec: &str, user: &str) -> Result<Option<(String, String, u16)>, String> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return Ok(None);
+    }
+    let (u, rest) = match spec.rsplit_once('@') {
+        Some((u, r)) if !u.is_empty() => (u.to_string(), r),
+        Some(_) => return Err(format!("jump host {spec:?}: empty user")),
+        None => (user.to_string(), spec),
+    };
+    // `[v6]:port`, `host:port` or a bare host (a bare IPv6 address has colons).
+    let (host, port) = if let Some(r) = rest.strip_prefix('[') {
+        let (h, p) = r.split_once(']').ok_or_else(|| format!("jump host {spec:?}: unclosed ["))?;
+        (h.to_string(), p.strip_prefix(':'))
+    } else if rest.matches(':').count() == 1 {
+        let (h, p) = rest.split_once(':').unwrap_or((rest, ""));
+        (h.to_string(), Some(p))
+    } else {
+        (rest.to_string(), None)
+    };
+    let port = match port {
+        Some(p) => p.parse::<u16>().map_err(|_| format!("jump host {spec:?}: bad port"))?,
+        None => 22,
+    };
+    if host.is_empty() {
+        return Err(format!("jump host {spec:?}: no host"));
+    }
+    Ok(Some((u, host, port)))
 }
 
 impl ConnectRequest {
@@ -155,6 +191,21 @@ fn key_of(e: &Endpoint) -> ConnectionKey {
     format!("{}@{}:{}#{}", e.user, e.host, e.port, e.identity)
 }
 
+/// What the bastion is offered: key and agent only. The target's password
+/// is never sent to a different host, as OpenSSH's ProxyJump does not.
+fn bastion_methods(methods: &[AuthMethod]) -> Vec<AuthMethod> {
+    methods.iter().filter(|m| !matches!(m, AuthMethod::Password(_))).cloned().collect()
+}
+
+/// §8.1: transports are keyed by identity AND route. The same host reached
+/// through a bastion is a different connection from a direct one.
+fn key_via(e: &Endpoint, jump: Option<&Endpoint>) -> ConnectionKey {
+    match jump {
+        None => key_of(e),
+        Some(j) => format!("{}^{}@{}:{}", key_of(e), j.user, j.host, j.port),
+    }
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct ConnectionInfo {
     pub key: ConnectionKey,
@@ -179,7 +230,13 @@ fn pool() -> &'static Pool {
 /// Connect, or return the existing transport for this exact identity.
 pub fn connect(req: ConnectRequest) -> Result<ConnectionInfo, String> {
     let endpoint = req.endpoint();
-    let key = key_of(&endpoint);
+    let jump = parse_jump(req.jump.as_deref().unwrap_or(""), &req.user)?.map(|(user, host, port)| Endpoint {
+        host,
+        port,
+        user,
+        identity: format!("{}-jump", req.identity),
+    });
+    let key = key_via(&endpoint, jump.as_ref());
 
     // §8.1: reuse. A second tab on the same identity opens a channel, not a
     // connection.
@@ -195,9 +252,24 @@ pub fn connect(req: ConnectRequest) -> Result<ConnectionInfo, String> {
     }
     let policy = req.policy();
 
-    let transport = runtime()
-        .block_on(Transport::connect(endpoint.clone(), &methods, policy, None))
-        .map_err(describe)?;
+    let transport = match jump {
+        None => runtime().block_on(Transport::connect(endpoint.clone(), &methods, policy, None)),
+        Some(j) => {
+            let jump_methods = bastion_methods(&methods);
+            if jump_methods.is_empty() {
+                return Err("a jump host needs a key file or the SSH agent".into());
+            }
+            let (jh, jp) = (j.host.clone(), j.port);
+            runtime().block_on(async {
+                let bastion = Transport::connect(j, &jump_methods, policy, None)
+                    .await
+                    .map_err(|e| SshError::Connect(format!("jump host {jh}:{jp}: {}", describe(e))))?;
+                Transport::connect_via(endpoint.clone(), &methods, policy, None, Timeouts::default(), Some(Arc::new(bastion)))
+                    .await
+            })
+        }
+    }
+    .map_err(describe)?;
 
     pool()
         .live
@@ -392,6 +464,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn jump_specs_parse_with_target_defaults() {
+        assert_eq!(parse_jump("", "deploy").unwrap(), None);
+        assert_eq!(parse_jump("bastion", "deploy").unwrap(), Some(("deploy".into(), "bastion".into(), 22)));
+        assert_eq!(parse_jump("ops@bastion:2222", "deploy").unwrap(), Some(("ops".into(), "bastion".into(), 2222)));
+        assert_eq!(parse_jump("[2001:db8::1]:2200", "d").unwrap(), Some(("d".into(), "2001:db8::1".into(), 2200)));
+        assert_eq!(parse_jump("2001:db8::1", "d").unwrap(), Some(("d".into(), "2001:db8::1".into(), 22)));
+        assert!(parse_jump("bastion:nope", "d").is_err());
+        assert!(parse_jump("@bastion", "d").is_err());
+    }
+
+    #[test]
+    fn the_targets_password_never_goes_to_the_bastion() {
+        let m = vec![AuthMethod::Agent, AuthMethod::Password("hunter2".into())];
+        let b = bastion_methods(&m);
+        assert!(matches!(b.as_slice(), [AuthMethod::Agent]), "{b:?}");
+    }
+
+    #[test]
+    fn a_route_through_a_bastion_is_its_own_pool_entry() {
+        let e = Endpoint { host: "db".into(), port: 22, user: "u".into(), identity: "default".into() };
+        let j = Endpoint { host: "bastion".into(), port: 22, user: "u".into(), identity: "default-jump".into() };
+        assert_ne!(key_via(&e, None), key_via(&e, Some(&j)));
+    }
+
+    #[test]
     fn pool_keys_separate_identities_on_one_host() {
         // The §8.1 rule: same host, different identity => different transport.
         let a = Endpoint {
@@ -450,6 +547,7 @@ mod tests {
                 use_agent: None,
             },
             host_key_policy: None,
+            jump: None,
         };
         let m = req.methods().unwrap();
         assert!(matches!(m[0], AuthMethod::PrivateKey { .. }));
@@ -475,6 +573,7 @@ mod tests {
                 use_agent: Some(false),
             },
             host_key_policy: None,
+            jump: None,
         };
         let m = req.methods().unwrap();
         let AuthMethod::PrivateKey { path, .. } = &m[0] else { panic!("{m:?}") };
@@ -498,6 +597,7 @@ mod tests {
                 use_agent: None,
             },
             host_key_policy: None,
+            jump: None,
         };
         let m = req.methods().unwrap();
         assert!(matches!(m.as_slice(), [AuthMethod::Agent]), "nothing configured: agent only");
@@ -523,6 +623,7 @@ mod tests {
                 use_agent: None,
             },
             host_key_policy: None,
+            jump: None,
         };
         let m = req.methods().unwrap();
         assert!(
@@ -549,6 +650,7 @@ mod tests {
                 use_agent: None,
             },
             host_key_policy: None,
+            jump: None,
         };
         // The vault is locked in tests, so this must be an error rather than a
         // Password("stale-typed-value") method.
@@ -574,6 +676,7 @@ mod tests {
                 use_agent: None,
             },
             host_key_policy: p.map(String::from),
+            jump: None,
         };
         assert_eq!(mk(None).policy(), HostKeyPolicy::AcceptNew);
         assert_eq!(mk(Some("strict")).policy(), HostKeyPolicy::Strict);

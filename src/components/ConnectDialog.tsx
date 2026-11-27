@@ -52,6 +52,7 @@ export function ConnectDialog({
   const first = prefill?.identities[0];
   const [host, setHost] = useState(prefill?.address ?? "");
   const [port, setPort] = useState(prefill?.port ?? 22);
+  const [jump, setJump] = useState(prefill?.jump_host ?? "");
   const [user, setUser] = useState(first?.user ?? "");
   const [identity, setIdentity] = useState(first?.name ?? "default");
   const [password, setPassword] = useState("");
@@ -163,6 +164,7 @@ export function ConnectDialog({
           useAgent,
         },
         hostKeyPolicy: policy,
+        jump,
       });
       // Clear the secrets from component state the moment they are no longer
       // needed. Not a substitute for §12.3's zeroized broker, but it shortens
@@ -202,6 +204,9 @@ export function ConnectDialog({
 
           <Label>user</Label>
           <Input value={user} onChange={setUser} placeholder="deploy" required />
+
+          <Label>jump</Label>
+          <Input value={jump} onChange={setJump} placeholder="via bastion: user@host:22 (optional)" />
 
           <Label>identity</Label>
           <Input value={identity} onChange={setIdentity} placeholder="deploy" />

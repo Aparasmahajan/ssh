@@ -45,6 +45,8 @@ export interface ConnectRequest {
   identity: string;
   auth: AuthSpec;
   hostKeyPolicy?: HostKeyPolicy;
+  /** Jump host, ProxyJump style: `[user@]host[:port]`. */
+  jump?: string;
 }
 
 export interface ConnectionInfo {
@@ -95,6 +97,7 @@ export const sshConnect = (request: ConnectRequest) =>
         use_agent: request.auth.useAgent ?? null,
       },
       host_key_policy: request.hostKeyPolicy ?? null,
+      jump: request.jump?.trim() || null,
     },
   });
 

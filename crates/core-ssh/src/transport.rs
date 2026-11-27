@@ -222,6 +222,8 @@ pub struct Transport {
     negotiated: Arc<Mutex<Option<Negotiated>>>,
     /// Milliseconds for the TCP connect. Not a live RTT — see `connect_rtt_ms`.
     connect_rtt_ms: u32,
+    /// The jump host this connection runs through, kept alive with it.
+    via: Option<Arc<Transport>>,
 }
 
 impl Transport {
@@ -242,6 +244,24 @@ impl Transport {
         policy: HostKeyPolicy,
         known_hosts: Option<PathBuf>,
         timeouts: Timeouts,
+    ) -> Result<Transport, SshError> {
+        Self::connect_via(endpoint, auth, policy, known_hosts, timeouts, None).await
+    }
+
+    /// [`connect_with`], optionally through a jump host: the target's SSH
+    /// session runs inside a `direct-tcpip` channel on `via` (OpenSSH's
+    /// ProxyJump). The target's host key is verified exactly as for a direct
+    /// connection; the jump host only carries bytes it cannot read. `via` is
+    /// kept alive as long as the returned transport.
+    ///
+    /// [`connect_with`]: Transport::connect_with
+    pub async fn connect_via(
+        endpoint: Endpoint,
+        auth: &[AuthMethod],
+        policy: HostKeyPolicy,
+        known_hosts: Option<PathBuf>,
+        timeouts: Timeouts,
+        via: Option<Arc<Transport>>,
     ) -> Result<Transport, SshError> {
         let config = client::Config {
             // §14.6: "TCP_NODELAY on every socket. Nagle's algorithm adds up to
@@ -275,11 +295,22 @@ impl Transport {
         // per-keystroke RTT needs a probe that does not exist yet, and showing a
         // made-up number would be worse than showing this one honestly.
         let started = std::time::Instant::now();
-        let connecting = client::connect(
-            Arc::new(config),
-            (endpoint.host.as_str(), endpoint.port),
-            handler,
-        );
+        let config = Arc::new(config);
+        let (host, port) = (endpoint.host.clone(), endpoint.port);
+        let jump = via.clone();
+        let connecting = async move {
+            match jump {
+                None => client::connect(config, (host.as_str(), port), handler).await,
+                Some(j) => {
+                    // The bastion resolves and connects to the target.
+                    let channel = j
+                        .open_direct_tcpip(&host, port, "127.0.0.1", 0)
+                        .await
+                        .map_err(|e| russh::Error::IO(std::io::Error::other(e.to_string())))?;
+                    client::connect_stream(config, channel.into_stream(), handler).await
+                }
+            }
+        };
         let mut handle = tokio::time::timeout(timeouts.connect, connecting)
             .await
             .map_err(|_| {
@@ -326,6 +357,7 @@ impl Transport {
             negotiated,
             connect_rtt_ms,
             forwarded,
+            via,
         })
     }
 
@@ -403,6 +435,11 @@ impl Transport {
     }
 
     /// Time for the TCP connect plus handshake, in ms.
+    /// The jump host, if this connection runs through one.
+    pub fn via(&self) -> Option<&Endpoint> {
+        self.via.as_ref().map(|v| v.endpoint())
+    }
+
     pub fn connect_rtt_ms(&self) -> u32 {
         self.connect_rtt_ms
     }

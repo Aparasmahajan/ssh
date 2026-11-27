@@ -218,6 +218,7 @@ fn predictive_echo_over_a_200ms_link_with_agent_auth() {
             use_agent: None,
         },
         host_key_policy: Some("accept-new".into()),
+        jump: None,
     })
     .unwrap_or_else(|e| {
         let log = fx.sshd.log();
