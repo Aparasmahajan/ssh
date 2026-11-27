@@ -9,6 +9,7 @@ import {
   resizeSession,
   scrollSession,
   mouseSession,
+  sessionText,
   type MouseInput,
   snapshotSession,
   writeSession,
@@ -79,9 +80,11 @@ const quiet = (p: Promise<unknown>) => void p.catch(() => undefined);
 
 type Cell = { w: number; h: number };
 
-/** A cell in viewport coordinates. */
+/** A cell: viewport row, or absolute line in a `Selection`. */
 type Point = { row: number; col: number };
-/** Anchor and head, in the order the user made them; see `ordered`. */
+/** Anchor and head in ABSOLUTE lines (`history_base - offset + row`), in the
+ *  order the user made them; see `ordered`. Absolute so a selection follows
+ *  its text as output scrolls or the user scrolls back. */
 type Selection = { a: Point; b: Point };
 
 /** Selection is drawn translucent OVER the text, so the glyphs stay readable. */
@@ -172,6 +175,8 @@ export function TerminalSurface({
   const selColor = useRef<string>("");
   /** Input modes from the latest snapshot — DECCKM changes what arrows send. */
   const modes = useRef<KeyModes>({ appCursor: false });
+  /** Where the viewport sits in absolute lines: row 0 is `base - off`. */
+  const hist = useRef({ base: 0, off: 0 });
   /** Mouse reporting the program asked for (0 = none). Shift overrides it. */
   const mouseMode = useRef(0);
   /** Last cell a motion report went out for: report cell changes only. */
@@ -353,6 +358,24 @@ export function TerminalSurface({
 
   /* ---- Selection --------------------------------------------------------- */
 
+  /** Viewport point → absolute line. */
+  const toAbs = useCallback((p: Point): Point => ({ row: hist.current.base - hist.current.off + p.row, col: p.col }), []);
+
+  /** The part of the selection on screen, in viewport cells, or null. */
+  const visibleSel = useCallback((): [Point, Point] | null => {
+    const sel = selection.current;
+    if (!sel) return null;
+    const [p, q] = ordered(sel);
+    const top = hist.current.base - hist.current.off;
+    const { rows, cols } = gridRef.current;
+    let a = { row: p.row - top, col: p.col };
+    let b = { row: q.row - top, col: q.col };
+    if (b.row < 0 || a.row > rows - 1) return null;
+    if (a.row < 0) a = { row: 0, col: 0 };
+    if (b.row > rows - 1) b = { row: rows - 1, col: cols - 1 };
+    return [a, b];
+  }, []);
+
   const drawSelection = useCallback(() => {
     const ov = overlayRef.current;
     const ctx = ov?.getContext("2d");
@@ -362,9 +385,9 @@ export function TerminalSurface({
     ctx.clearRect(0, 0, ov.width, ov.height);
     ctx.restore();
 
-    const sel = selection.current;
-    if (!sel) return;
-    const [p, q] = ordered(sel);
+    const vis = visibleSel();
+    if (!vis) return;
+    const [p, q] = vis;
     const { w, h } = cellRef.current;
     const { cols } = gridRef.current;
     ctx.fillStyle = selColor.current;
@@ -376,7 +399,7 @@ export function TerminalSurface({
       ctx.fillRect(PADDING + c0 * w, PADDING + r * h, (c1 - c0 + 1) * w, h);
     }
     ctx.globalAlpha = 1;
-  }, []);
+  }, [visibleSel]);
 
   const clearSelection = useCallback(() => {
     // Always redraw, even when already empty: the highlight layer is the
@@ -388,25 +411,21 @@ export function TerminalSurface({
 
   /** The selected text, one line per row, trailing blanks trimmed. Rows are
    *  indexed by code point because the Rust side sends one per cell. */
-  const selectedText = useCallback((): string => {
+  const selectedText = useCallback(async (): Promise<string> => {
     const sel = selection.current;
-    if (!sel) return "";
+    const id = sessionId.current;
+    if (!sel || id === null) return "";
     const [p, q] = ordered(sel);
-    const { cols } = gridRef.current;
-    const out: string[] = [];
-    for (let r = p.row; r <= q.row; r++) {
-      const cells = Array.from(lines.current.get(r)?.text ?? "");
-      const c0 = r === p.row ? p.col : 0;
-      const c1 = r === q.row ? q.col : cols - 1;
-      out.push(cells.slice(c0, c1 + 1).join("").trimEnd());
-    }
-    return out.join("\n");
+    // From Rust: the selection may reach into history the page never held,
+    // and soft-wrapped rows must join into one line.
+    return sessionText(id, [p.row, p.col], [q.row, q.col]);
   }, []);
 
   /** Linux convention: whatever is selected is on PRIMARY, for middle-click. */
   const publishPrimary = useCallback(() => {
-    const text = selectedText();
-    if (text) copyText(text, "primary").catch((e: unknown) => setError(String(e)));
+    selectedText()
+      .then((text) => (text ? copyText(text, "primary") : undefined))
+      .catch((e: unknown) => setError(String(e)));
   }, [selectedText]);
 
   const cellAt = useCallback((clientX: number, clientY: number): Point => {
@@ -576,6 +595,8 @@ export function TerminalSurface({
           generation.current = snap.generation;
           cursor.current = { row: snap.cursor_row, col: snap.cursor_col };
           modes.current = { appCursor: snap.app_cursor };
+          const moved = snap.history_base !== hist.current.base || snap.scroll_offset !== hist.current.off;
+          hist.current = { base: snap.history_base, off: snap.scroll_offset };
           mouseMode.current = snap.mouse;
           cursorVisible.current = snap.cursor_visible;
           gridRef.current = { rows: snap.rows, cols: snap.cols };
@@ -587,14 +608,15 @@ export function TerminalSurface({
           const paints = !(gpu.current.live && !gpu.current.covered);
 
           if (snap.full) {
-            // Scrolled or resized: viewport rows now hold different lines, so a
-            // selection in viewport coordinates would point at the wrong text.
-            clearSelection();
+            // Scrolled or resized. The selection is in absolute lines, so it
+            // stays on its text; only where it is drawn moves.
             lines.current.clear();
             for (const l of snap.lines) lines.current.set(l.row, l);
             if (paints) repaintAll(ctx);
+            drawSelection();
             return;
           }
+          if (moved) drawSelection();
           if (!paints) {
             for (const l of snap.lines) lines.current.set(l.row, l);
             return;
@@ -636,7 +658,7 @@ export function TerminalSurface({
           drawSelection();
         }
       }
-      const sel = selection.current ? ordered(selection.current) : null;
+      const sel = visibleSel();
       const state: PaneState = {
         pane,
         session: id,
@@ -716,7 +738,7 @@ export function TerminalSurface({
       syncNow.current = () => {};
       cancelAnimationFrame(raf);
     };
-  }, [clearSelection, drawSelection, paintCursor, paintRow, repaintAll, fitToBox, measure, pane]);
+  }, [clearSelection, drawSelection, paintCursor, paintRow, repaintAll, fitToBox, measure, pane, visibleSel]);
 
   // The native view belongs to this mount. A remount (tab switch, split)
   // attaches a new one; the session itself lives on (§18.18).
@@ -867,8 +889,9 @@ export function TerminalSurface({
     // Copy: Ctrl+Shift+C / ⌘C, and Ctrl+Insert. With nothing selected it does
     // nothing — in particular it must not fall through and send Ctrl+C.
     if (isAppChord(ev, CHORD.copy) || (e.ctrlKey && !e.shiftKey && e.key === "Insert")) {
-      const text = selectedText();
-      if (text) copyText(text, "clipboard").catch((err: unknown) => setError(String(err)));
+      selectedText()
+        .then((text) => (text ? copyText(text, "clipboard") : undefined))
+        .catch((err: unknown) => setError(String(err)));
       claim();
       return;
     }
@@ -949,7 +972,8 @@ export function TerminalSurface({
         const cells = Array.from(lines.current.get(p.row)?.text ?? "");
         const [c0, c1] =
           e.detail === 2 ? wordAt(cells, p.col) : [0, gridRef.current.cols - 1];
-        selection.current = { a: { row: p.row, col: c0 }, b: { row: p.row, col: c1 } };
+        const line = toAbs(p).row;
+        selection.current = { a: { row: line, col: c0 }, b: { row: line, col: c1 } };
         drawSelection();
         publishPrimary();
         return;
@@ -958,7 +982,7 @@ export function TerminalSurface({
       // Shift+click extends the existing selection to here.
       const existing = selection.current;
       if (e.shiftKey && existing) {
-        selection.current = { a: existing.a, b: p };
+        selection.current = { a: existing.a, b: toAbs(p) };
         drawSelection();
         publishPrimary();
         return;
@@ -967,9 +991,9 @@ export function TerminalSurface({
       // A plain click clears; only an actual drag selects, so clicking to focus
       // never highlights the cell under the pointer.
       clearSelection();
-      const anchor = p;
+      const anchor = toAbs(p);
       const move = (ev: MouseEvent) => {
-        const q = cellAt(ev.clientX, ev.clientY);
+        const q = toAbs(cellAt(ev.clientX, ev.clientY));
         if (!selection.current && q.row === anchor.row && q.col === anchor.col) return;
         selection.current = { a: anchor, b: q };
         drawSelection();
@@ -988,7 +1012,7 @@ export function TerminalSurface({
       window.addEventListener("mouseup", up);
       endDrag.current = stop;
     },
-    [cellAt, clearSelection, drawSelection, paste, publishPrimary, reportMouse],
+    [cellAt, clearSelection, drawSelection, paste, publishPrimary, reportMouse, toAbs],
   );
 
   // A pane closed mid-drag must not leave listeners on the window.

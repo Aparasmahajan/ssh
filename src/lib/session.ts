@@ -47,6 +47,9 @@ export interface Snapshot {
   cursor_visible: boolean;
   /** Mouse events the program asked for: 0 none, 9, 1000, 1002 or 1003. */
   mouse: number;
+  /** Absolute line number of viewport row 0 when not scrolled back. Row `r`
+   *  at offset `o` is line `history_base - o + r`. */
+  history_base: number;
 }
 
 /** A shell this machine can actually start. */
@@ -81,6 +84,11 @@ export interface MouseInput {
   alt: boolean;
   ctrl: boolean;
 }
+
+/** Text of absolute lines `from..=to` as `[line, col]`, history included,
+ *  soft-wrapped rows joined. */
+export const sessionText = (id: number, from: [number, number], to: [number, number]) =>
+  invoke<string>("session_text", { id, from, to });
 
 export const mouseSession = (id: number, event: MouseInput) =>
   invoke<boolean>("session_mouse", { id, event });

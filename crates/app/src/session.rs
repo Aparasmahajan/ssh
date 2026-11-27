@@ -89,6 +89,11 @@ pub struct Snapshot {
     pub scroll_max: usize,
     /// DECCKM: the keyboard encoder must send `ESC O A` for Up, not `ESC [ A`.
     pub app_cursor: bool,
+    /// Absolute number of the line at viewport row 0 when not scrolled back:
+    /// rows ever pushed to scrollback. Viewport row `r` at offset `o` is line
+    /// `history_base - o + r`. Selections are kept in these numbers so they
+    /// follow the text as it scrolls (`session_text` reads them back).
+    pub history_base: u64,
     /// Mouse events the program asked for: 0 (none), 9, 1000, 1002 or 1003.
     /// While non-zero the page sends mouse events instead of selecting.
     pub mouse: u16,
@@ -1199,6 +1204,7 @@ impl Session {
             scroll_max,
             app_cursor: modes.app_cursor,
             mouse: modes.mouse.mode(),
+            history_base: g.screen.scrollback().total_pushed(),
             // Hidden while scrolled back too: the caret belongs to the live
             // screen, not to a row of history that happens to share its index.
             cursor_visible: modes.cursor_visible && offset == 0,
@@ -1264,6 +1270,53 @@ impl Session {
     /// DECCKM, for the native key encoder (`crate::keys`).
     pub fn app_cursor(&self) -> bool {
         self.inner.lock().map(|g| g.screen.modes().app_cursor).unwrap_or(false)
+    }
+
+    /// Text of absolute lines `from.0..=to.0` (numbered as `history_base`),
+    /// from column `from.1` on the first to `to.1` on the last, inclusive.
+    /// A soft-wrapped row runs into the next with no newline, so a long line
+    /// copies as one; other rows end in a newline, trailing blanks trimmed.
+    /// Lines already dropped from scrollback are skipped. O(selected cells).
+    pub fn text(&self, from: (u64, usize), to: (u64, usize)) -> String {
+        use opspilot_core_term::grid::{GRAPHEME_TAG, WIDE_SPACER};
+        let Ok(g) = self.inner.lock() else { return String::new() };
+        let (sb, grid) = (g.screen.scrollback(), g.screen.grid());
+        let base = sb.total_pushed();
+        let oldest = base - sb.len() as u64;
+        let mut out = String::new();
+        for line in from.0.max(oldest)..=to.0 {
+            let (glyphs, wrapped): (&[u32], bool) = if line < base {
+                match sb.get((line - oldest) as usize) {
+                    Some(r) => (&r.glyph, r.wrapped),
+                    None => continue,
+                }
+            } else {
+                let row = (line - base) as usize;
+                if row >= grid.rows() {
+                    break;
+                }
+                (grid.row(row).0, grid.is_wrapped(row))
+            };
+            let c0 = if line == from.0 { from.1 } else { 0 };
+            let c1 = if line == to.0 { to.1.saturating_add(1) } else { usize::MAX };
+            let mut s = String::new();
+            for &c in glyphs.iter().take(c1).skip(c0) {
+                match c {
+                    WIDE_SPACER => {}
+                    c if c & GRAPHEME_TAG != 0 => s.push('\u{FFFD}'),
+                    c => s.push(char::from_u32(c).unwrap_or(' ')),
+                }
+            }
+            if line == to.0 {
+                out.push_str(s.trim_end());
+            } else if wrapped {
+                out.push_str(&s);
+            } else {
+                out.push_str(s.trim_end());
+                out.push('\n');
+            }
+        }
+        out
     }
 
     /// The bytes a mouse event becomes under the modes the program set right
@@ -1907,6 +1960,27 @@ mod tests {
         assert!(snap.app_cursor, "DECCKM not reported");
         assert!(!snap.cursor_visible, "DECTCEM off not reported");
         assert!(session.inner.lock().unwrap().screen.modes().bracketed_paste);
+    }
+
+    /// Selections are in absolute lines, so text that has scrolled into
+    /// history still copies, and a soft-wrapped line copies as one line.
+    #[cfg(unix)]
+    #[test]
+    fn selection_text_reads_history_and_joins_wrapped_rows() {
+        let session = run_sh("for i in $(seq 1 30); do echo line$i; done; printf '%0100d\\n' 0 | tr 0 A; echo ready; sleep 5");
+        assert!(
+            wait_until(Duration::from_secs(10), || screen_text(&session).contains("ready")),
+            "program never ran. Screen was:\n{}",
+            screen_text(&session)
+        );
+        let snap = session.snapshot(0).unwrap().expect("a snapshot");
+        assert!(snap.history_base > 3, "nothing scrolled into history");
+        // line1 is absolute line 0, long gone from the viewport.
+        assert_eq!(session.text((0, 0), (2, 79)), "line1\nline2\nline3");
+        // Partial first and last lines.
+        assert_eq!(session.text((1, 4), (2, 3)), "2\nline");
+        // The 100-character line wraps at 80 columns and comes back whole.
+        assert_eq!(session.text((30, 0), (31, 79)), "A".repeat(100));
     }
 
     /// A paste reaches the program as typed text with CR line endings, and in

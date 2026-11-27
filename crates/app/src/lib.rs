@@ -46,6 +46,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         session_open,
         session_write,
         session_mouse,
+        session_text,
         session_snapshot,
         session_resize,
         session_scroll,
@@ -192,6 +193,14 @@ fn session_write(id: SessionId, bytes: Vec<u8>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     gpu_term::wake();
     Ok(())
+}
+
+/// Text of a selection in absolute lines (see `Snapshot::history_base`), for
+/// copy and PRIMARY. Reads scrollback the viewport no longer shows, and joins
+/// soft-wrapped rows. In-memory only, so sync.
+#[tauri::command]
+fn session_text(id: SessionId, from: (u64, usize), to: (u64, usize)) -> Result<String, String> {
+    Ok(registry().get(id)?.text(from, to))
 }
 
 /// A mouse event over a terminal, from the page.

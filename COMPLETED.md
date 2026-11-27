@@ -2305,7 +2305,7 @@ Ordered by what it costs to not have.
 | 3.6 | **`rkyv` index cache.** Config is reparsed every launch. Irrelevant at current host counts; §12.4 is about 10,000. | §12.4 |
 | 3.7 | ~~Hot reload~~ — built (`core-store/src/watch.rs`, polled by generation counter); this row was stale. | §12.2 |
 | 3.8 | ~~Mouse reporting.~~ **Done:** `?9`/`?1000`/`?1002`/`?1003` with legacy or SGR (`?1006`) encoding (`core-term/src/mouse.rs`, `session_mouse`). Clicks, drags, release and wheel go to the program; Shift keeps selection, middle-click paste and history scroll. Rust re-checks the mode before writing, so a stale page cannot send mouse bytes to a shell. `?1005`/`?1015` not supported. | — |
-| 3.9 | **Selection is viewport-anchored.** It clears on scroll or resize rather than following the text into scrollback, and soft-wrapped lines copy as separate lines. | — |
+| 3.9 | ~~Selection is viewport-anchored.~~ **Done:** selections are kept in absolute lines (`Snapshot::history_base`, from scrollback's monotonic `total_pushed`), so they follow their text as output scrolls and when scrolling back; copy reads through Rust (`session_text`), so text already in history copies and soft-wrapped rows join into one line. Still cleared on resize (reflow renumbers history) and by a keystroke (convention). | — |
 | 3.10 | **No IME input.** Composition is ignored correctly, but committed CJK text has no path to the PTY: the terminal is a canvas, not an input element. | — |
 
 ### 4. Small and self-contained
