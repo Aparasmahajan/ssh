@@ -114,7 +114,7 @@ pub const UPLOAD_STRIPES: u32 = 8;
 /// more than the server-window ceiling does.
 pub const STRIPE_MIN: u64 = 16 * 1024 * 1024;
 
-async fn open(t: &Transport, opts: &Options) -> Result<Session, Error> {
+async fn open(t: &Arc<Transport>, opts: &Options) -> Result<Session, Error> {
     let mut s = Session::open(t).await?;
     if let Some(n) = opts.io_len {
         s.read_len = s.read_len.min(n.max(512));

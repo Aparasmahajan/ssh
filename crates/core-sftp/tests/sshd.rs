@@ -258,6 +258,91 @@ fn a_cancelled_download_leaves_nothing_behind() {
     no_part_files(&back);
 }
 
+/// Drop the connection mid-download, then download again: the second run
+/// continues from a verified prefix and the file comes out byte-identical.
+fn interrupt_download(e: &Env, remote: &Path, back: &Path) {
+    let t = e.connect(e.sshd.port);
+    let p = Arc::new(Progress::default());
+    let job = e.rt.spawn(run(
+        Arc::clone(&t),
+        Request::Download { remote: s(remote), local_dir: back.to_path_buf() },
+        // A narrow window keeps it slow enough to interrupt part-way.
+        Options { window: Some((2, 2, 2)), io_len: Some(32 * 1024), ..Default::default() },
+        Arc::clone(&p),
+        Arc::new(Cancel::default()),
+    ));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while p.bytes_done.load(Ordering::Relaxed) < 2 * 1024 * 1024 {
+        assert!(Instant::now() < deadline, "no progress");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let at = Instant::now();
+    e.rt.block_on(t.disconnect());
+    let r = e.rt.block_on(job).unwrap();
+    // Not the two-minute request timeout: russh-sftp does not always fail
+    // reads in flight when the connection goes, so the loop watches it.
+    assert!(at.elapsed() < Duration::from_secs(5), "a dropped connection took {:?} to fail", at.elapsed());
+    assert!(r.is_err(), "the download finished before it could be interrupted");
+    assert_ne!(r.unwrap_err(), Error::Cancelled);
+}
+
+#[test]
+fn an_interrupted_download_resumes_from_a_verified_prefix() {
+    let Some(e) = env("resume") else { return };
+    let (remote, back) = (e.dir("remote"), e.dir("back"));
+    let data = noise(24 * 1024 * 1024 + 77, 21);
+    std::fs::write(remote.join("big.bin"), &data).unwrap();
+
+    interrupt_download(&e, &remote.join("big.bin"), &back);
+    assert!(!back.join("big.bin").exists(), "a partial file appeared under the real name");
+    assert!(back.join(".big.bin.opspilot-part.resume").exists(), "no checkpoint was kept");
+
+    let t = e.connect(e.sshd.port);
+    let (r, p) = e.go(&t, Request::Download { remote: s(&remote.join("big.bin")), local_dir: back.clone() }, Options::default());
+    r.unwrap();
+    let note = p.note().unwrap_or_default();
+    assert!(note.starts_with("resumed at"), "did not resume: note {note:?}");
+    assert!(p.bytes_total.load(Ordering::Relaxed) < data.len() as u64, "moved the whole file again");
+    assert!(std::fs::read(back.join("big.bin")).unwrap() == data, "resumed file differs");
+    no_part_files(&back);
+}
+
+/// A part file damaged since the checkpoint, or a remote file changed since,
+/// is never resumed: the download starts over and is still correct.
+#[test]
+fn a_damaged_part_or_a_changed_file_is_never_resumed() {
+    let Some(e) = env("noresume") else { return };
+    let (remote, back) = (e.dir("remote"), e.dir("back"));
+    let data = noise(24 * 1024 * 1024, 22);
+    std::fs::write(remote.join("big.bin"), &data).unwrap();
+    let part = back.join(".big.bin.opspilot-part");
+
+    // Damaged: one byte flipped inside the checkpointed prefix.
+    interrupt_download(&e, &remote.join("big.bin"), &back);
+    let mut bytes = std::fs::read(&part).unwrap();
+    bytes[1000] ^= 0xFF;
+    std::fs::write(&part, bytes).unwrap();
+    let t = e.connect(e.sshd.port);
+    let (r, p) = e.go(&t, Request::Download { remote: s(&remote.join("big.bin")), local_dir: back.clone() }, Options::default());
+    r.unwrap();
+    assert_eq!(p.note(), None, "resumed from a damaged part file");
+    assert!(std::fs::read(back.join("big.bin")).unwrap() == data);
+    std::fs::remove_file(back.join("big.bin")).unwrap();
+
+    // Changed: same size, new content and mtime on the server.
+    interrupt_download(&e, &remote.join("big.bin"), &back);
+    let changed = noise(24 * 1024 * 1024, 23);
+    std::fs::write(remote.join("big.bin"), &changed).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options().write(true).open(remote.join("big.bin")).unwrap().set_modified(later).unwrap();
+    let t = e.connect(e.sshd.port);
+    let (r, p) = e.go(&t, Request::Download { remote: s(&remote.join("big.bin")), local_dir: back.clone() }, Options::default());
+    r.unwrap();
+    assert_eq!(p.note(), None, "resumed against a file that changed on the server");
+    assert!(std::fs::read(back.join("big.bin")).unwrap() == changed);
+    no_part_files(&back);
+}
+
 /* ---- Benchmark ---------------------------------------------------------------- */
 
 fn mbps(bytes: u64, d: Duration) -> f64 {

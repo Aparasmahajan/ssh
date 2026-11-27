@@ -22,6 +22,9 @@ opspilot-core-ssh = { path = "../core-ssh" }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "fs", "io-util"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tar = { version = "0.4", default-features = false }
+# Resume (§6.5): hash of the downloaded prefix. Already in the binary (the
+# audit log in core-store uses it), so no new code.
+blake3 = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util", "net"] }

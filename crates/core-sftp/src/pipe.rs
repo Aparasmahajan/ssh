@@ -19,7 +19,9 @@ use std::time::Instant;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use opspilot_core_ssh::russh_sftp::client::error::Error as SftpError;
 use opspilot_core_ssh::russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::sync::atomic::Ordering;
+
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::aimd::Window;
 use crate::progress::{Cancel, Progress};
@@ -64,6 +66,113 @@ fn remote_part(target: &str) -> String {
     }
 }
 
+/* ---- Resume (§6.5) ----------------------------------------------------------- */
+
+/// A download that fails (the link drops, the server goes away) keeps its
+/// part file and this checkpoint beside it. The next download of the same
+/// file resumes only if the remote size and mtime are unchanged AND the part
+/// file's first `offset` bytes still hash to `blake3`: §6.5's "verify the
+/// prefix hash before resuming, so a truncated file is never silently
+/// corrupted". A cancel is the user saying they do not want the file: it keeps
+/// nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Checkpoint {
+    size: u64,
+    mtime: u32,
+    offset: u64,
+    hash: [u8; 32],
+}
+
+/// Written every this many bytes (after an fsync), so a crash loses at most
+/// this much; and once more when a download fails.
+const CHECKPOINT_EVERY: u64 = 64 << 20;
+
+impl Checkpoint {
+    fn encode(&self) -> String {
+        format!(
+            "opspilot-resume 1\nsize {}\nmtime {}\noffset {}\nblake3 {}\n",
+            self.size,
+            self.mtime,
+            self.offset,
+            blake3::Hash::from(self.hash).to_hex()
+        )
+    }
+
+    fn decode(text: &str) -> Option<Checkpoint> {
+        let mut lines = text.lines();
+        if lines.next()? != "opspilot-resume 1" {
+            return None;
+        }
+        let mut field = |name: &str| lines.next()?.strip_prefix(name)?.strip_prefix(' ').map(str::to_string);
+        let size = field("size")?.parse().ok()?;
+        let mtime = field("mtime")?.parse().ok()?;
+        let offset = field("offset")?.parse().ok()?;
+        let hash = *blake3::Hash::from_hex(field("blake3")?).ok()?.as_bytes();
+        Some(Checkpoint { size, mtime, offset, hash })
+    }
+}
+
+/// `dir/.name.opspilot-part.resume`.
+fn resume_path(part: &Path) -> PathBuf {
+    let mut name = part.file_name().unwrap_or_default().to_os_string();
+    name.push(".resume");
+    part.with_file_name(name)
+}
+
+/// What a download writes to: the part file, the hash of everything in it,
+/// and how much that is. Kept outside the read loop so a failure can still
+/// checkpoint it.
+struct Sink {
+    file: tokio::fs::File,
+    hasher: blake3::Hasher,
+    written: u64,
+    last_checkpoint: u64,
+}
+
+impl Sink {
+    /// Make the part file durable up to `written` and record it. Atomic:
+    /// a temp file renamed over the old checkpoint.
+    async fn checkpoint(&mut self, side: &Path, size: u64, mtime: u32) -> Result<(), Error> {
+        self.file.flush().await.map_err(|e| Error::Io(e.to_string()))?;
+        self.file.sync_data().await.map_err(|e| Error::Io(e.to_string()))?;
+        let cp = Checkpoint { size, mtime, offset: self.written, hash: *self.hasher.finalize().as_bytes() };
+        let tmp = side.with_extension("tmp");
+        tokio::fs::write(&tmp, cp.encode()).await.map_err(|e| Error::Io(e.to_string()))?;
+        tokio::fs::rename(&tmp, side).await.map_err(|e| Error::Io(e.to_string()))?;
+        self.last_checkpoint = self.written;
+        Ok(())
+    }
+}
+
+/// A part file to continue, if its checkpoint matches the remote file and its
+/// prefix still hashes to what was recorded. Reads `offset` bytes from local
+/// disk: far cheaper than fetching them again, and the only way to know.
+async fn try_resume(part: &Path, side: &Path, size: u64, mtime: u32) -> Option<Sink> {
+    let cp = Checkpoint::decode(&tokio::fs::read_to_string(side).await.ok()?)?;
+    if cp.size != size || cp.mtime != mtime || cp.offset == 0 || cp.offset > size {
+        return None;
+    }
+    let path = part.to_path_buf();
+    let hasher = tokio::task::spawn_blocking(move || -> Option<blake3::Hasher> {
+        use std::io::Read;
+        let f = std::fs::File::open(&path).ok()?;
+        if f.metadata().ok()?.len() < cp.offset {
+            return None;
+        }
+        let mut h = blake3::Hasher::new();
+        let n = std::io::copy(&mut f.take(cp.offset), &mut h).ok()?;
+        (n == cp.offset && *h.finalize().as_bytes() == cp.hash).then_some(h)
+    })
+    .await
+    .ok()??;
+    let file = tokio::fs::OpenOptions::new().write(true).open(part).await.ok()?;
+    // Anything past the verified prefix is unverified: drop it.
+    file.set_len(cp.offset).await.ok()?;
+    let mut file = file;
+    file.seek(std::io::SeekFrom::Start(cp.offset)).await.ok()?;
+    Some(Sink { file, hasher, written: cp.offset, last_checkpoint: cp.offset })
+}
+
 /// Remote → local. Returns bytes written.
 pub async fn download(
     s: &Session,
@@ -75,19 +184,24 @@ pub async fn download(
     cancel: &Cancel,
 ) -> Result<u64, Error> {
     let part = local_part(local);
-    let r = download_to(s, remote, meta, &part, win, p, cancel).await;
+    let side = resume_path(&part);
+    let r = download_to(s, remote, meta, &part, &side, win, p, cancel).await;
     match r {
         Ok(n) => {
             tokio::fs::rename(&part, local)
                 .await
                 .map_err(|e| Error::Io(format!("{}: {e}", local.display())))?;
+            let _ = tokio::fs::remove_file(&side).await;
             apply_local_meta(local, meta).await;
             Ok(n)
         }
-        Err(e) => {
+        // Without a checkpoint there is nothing safe to resume from.
+        Err(e) if e == Error::Cancelled || !side.exists() => {
             let _ = tokio::fs::remove_file(&part).await;
+            let _ = tokio::fs::remove_file(&side).await;
             Err(e)
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -99,6 +213,7 @@ async fn download_to(
     remote: &str,
     meta: Meta,
     part: &Path,
+    side: &Path,
     win: &mut Window,
     p: &Progress,
     cancel: &Cancel,
@@ -112,18 +227,74 @@ async fn download_to(
     let r = async {
         // §6.6: the listing already sent the size. Only a bare path needs a
         // round trip for it.
-        let size = match meta.size {
-            Some(n) => Some(n),
-            None => s.raw.fstat(handle.clone()).await.ok().and_then(|a| a.attrs.size),
+        let (size, mtime) = match (meta.size, meta.mtime) {
+            (Some(n), m) => (Some(n), m),
+            (None, _) => {
+                let a = s.raw.fstat(handle.clone()).await.ok().map(|a| a.attrs);
+                (a.as_ref().and_then(|a| a.size), a.and_then(|a| a.mtime))
+            }
         };
-        let limit = size.unwrap_or(u64::MAX);
-        let mut file = tokio::fs::File::create(part)
-            .await
-            .map_err(|e| Error::Io(format!("{}: {e}", part.display())))?;
+        // Resumable only when the file can be recognised next time.
+        let ident = size.zip(mtime);
+        let resumed = match ident {
+            Some((sz, mt)) => try_resume(part, side, sz, mt).await,
+            None => None,
+        };
+        let mut sink = match resumed {
+            Some(sink) => {
+                // Not "done": the rate readout would spike. This run moves
+                // only the rest.
+                p.bytes_total.fetch_sub(sink.written.min(p.bytes_total.load(Ordering::Relaxed)), Ordering::Relaxed);
+                p.set_note(format!("resumed at {} MiB", sink.written >> 20));
+                sink
+            }
+            None => {
+                let _ = tokio::fs::remove_file(side).await;
+                let file = tokio::fs::File::create(part)
+                    .await
+                    .map_err(|e| Error::Io(format!("{}: {e}", part.display())))?;
+                Sink { file, hasher: blake3::Hasher::new(), written: 0, last_checkpoint: 0 }
+            }
+        };
+        let r = pump(s, remote, &handle, &mut sink, size, ident, side, win, p, cancel).await;
+        if let (Err(e), Some((sz, mt))) = (&r, ident) {
+            // Keep what arrived for next time, unless the user cancelled.
+            if *e != Error::Cancelled && sink.written > 0 {
+                let _ = sink.checkpoint(side, sz, mt).await;
+            }
+        }
+        r
+    }
+    .await;
+    // Close without waiting: a read handle has nothing to flush, and the
+    // reply would cost a round trip per file.
+    let raw = Arc::clone(&s.raw);
+    tokio::spawn(async move {
+        let _ = raw.close(handle).await;
+    });
+    r
+}
 
+/// The pipelined read loop (§6.1) into `sink`, from `sink.written` on.
+#[allow(clippy::too_many_arguments)]
+async fn pump(
+    s: &Session,
+    remote: &str,
+    handle: &str,
+    sink: &mut Sink,
+    size: Option<u64>,
+    ident: Option<(u64, u32)>,
+    side: &Path,
+    win: &mut Window,
+    p: &Progress,
+    cancel: &Cancel,
+) -> Result<u64, Error> {
+    let handle = handle.to_string();
+    let limit = size.unwrap_or(u64::MAX);
+    {
         let chunk = s.read_len;
-        let mut next = 0u64; // next offset to request
-        let mut written = 0u64; // contiguous prefix on disk
+        let mut next = sink.written; // next offset to request
+        let mut written = sink.written; // contiguous prefix on disk
         let mut eof: Option<u64> = None;
         let mut held: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
         let mut held_bytes = 0usize;
@@ -165,6 +336,9 @@ async fn download_to(
                 biased;
                 _ = cancel.wait() => return Err(Error::Cancelled),
                 r = inflight.next() => match r { Some(r) => r, None => break },
+                // A dropped connection must fail the transfer now (and keep
+                // its checkpoint), not after the two-minute request timeout.
+                _ = lost(s) => return Err(Error::Remote(format!("{remote}: connection lost"))),
             };
             match res {
                 Ok(data) if !data.is_empty() => {
@@ -191,12 +365,18 @@ async fn download_to(
             }
 
             // Flush the contiguous prefix. Each entry is written once: O(n).
+            // BLAKE3 over the same bytes, for resume: ~GB/s, far above any link.
             while let Some(data) = held.remove(&written) {
                 held_bytes -= data.len();
-                file.write_all(&data)
-                    .await
-                    .map_err(|e| Error::Io(format!("{}: {e}", part.display())))?;
+                sink.file.write_all(&data).await.map_err(|e| Error::Io(e.to_string()))?;
+                sink.hasher.update(&data);
                 written += data.len() as u64;
+                sink.written = written;
+            }
+            if let Some((sz, mt)) = ident {
+                if written - sink.last_checkpoint >= CHECKPOINT_EVERY {
+                    sink.checkpoint(side, sz, mt).await?;
+                }
             }
             if held_bytes > REORDER_LIMIT {
                 win.on_stall();
@@ -212,17 +392,17 @@ async fn download_to(
                 "{remote}: incomplete read ({written} of {expected} bytes)"
             )));
         }
-        file.flush().await.map_err(|e| Error::Io(e.to_string()))?;
+        sink.file.flush().await.map_err(|e| Error::Io(e.to_string()))?;
         Ok(written)
     }
-    .await;
-    // Close without waiting: a read handle has nothing to flush, and the
-    // reply would cost a round trip per file.
-    let raw = Arc::clone(&s.raw);
-    tokio::spawn(async move {
-        let _ = raw.close(handle).await;
-    });
-    r
+}
+
+/// Resolves once the session's SSH connection has closed. Polled: a flag
+/// read every 250 ms, nothing on the wire.
+async fn lost(s: &Session) {
+    while !s.lost() {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
 }
 
 async fn apply_local_meta(path: &Path, meta: Meta) {

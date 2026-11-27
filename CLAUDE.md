@@ -845,6 +845,13 @@ Measured through a 40 ms RTT proxy against OpenSSH (`core-sftp/tests/sshd.rs`):
   of round trips. Slow start (double per round trip until the first stall),
   bounded by the BDP ceiling, took a 128 MiB download from 110 to 195 MB/s.
 
+A dropped connection does not reliably fail SFTP requests in flight:
+russh-sftp sometimes leaves them waiting out the request timeout (two minutes
+here, because a short one kills healthy transfers on slow links). Watch the
+transport in the read loop (`Session::lost`) rather than shortening the
+timeout. The resume tests interrupt a real download and assert it fails in
+under 5 s.
+
 When a pipeline stops scaling, test a deep **fixed** window first: if that does
 not move the number either, the limit is not the window you are tuning.
 

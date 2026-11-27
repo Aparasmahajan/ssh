@@ -31,10 +31,14 @@ pub struct Session {
     pub write_len: u32,
     /// `posix-rename@openssh.com`: rename over an existing file atomically.
     pub posix_rename: bool,
+    /// The connection underneath. russh-sftp does not always fail requests in
+    /// flight when it closes: they wait out [`REQUEST_TIMEOUT_S`] (two
+    /// minutes) instead. Read loops check this to fail at once.
+    transport: Arc<Transport>,
 }
 
 impl Session {
-    pub async fn open(transport: &Transport) -> Result<Session, Error> {
+    pub async fn open(transport: &Arc<Transport>) -> Result<Session, Error> {
         let channel = transport.open_sftp_channel().await.map_err(Error::ssh)?;
         let mut raw = RawSftpSession::new(channel.into_stream());
         let version = raw.init().await.map_err(Error::sftp)?;
@@ -60,7 +64,13 @@ impl Session {
             read_len,
             write_len,
             posix_rename: has("posix-rename@openssh.com"),
+            transport: Arc::clone(transport),
         })
+    }
+
+    /// The SSH connection has gone: nothing in flight will be answered.
+    pub fn lost(&self) -> bool {
+        self.transport.is_closed()
     }
 
     /// `rename(from, to)`, replacing `to` if `replace`. With
