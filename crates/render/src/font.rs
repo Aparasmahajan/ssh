@@ -77,6 +77,70 @@ pub struct Fonts {
     ctx: ScaleContext,
     px: f32,
     pub metrics: CellMetrics,
+    fallback: Fallback,
+}
+
+/// System fonts for characters the embedded face lacks (`㉿` in Kali's
+/// prompt, `✔ ⚙ ⨯`, symbols). Nothing is loaded until a character is missing;
+/// each character is looked up once (fontconfig) and the answer cached,
+/// including "no font has it". The embedded face stays the only one on the
+/// cold-start path.
+#[derive(Default)]
+struct Fallback {
+    /// Loaded font files, by path. Bounded: see `MAX_FALLBACK_FONTS`.
+    fonts: Vec<(String, Vec<u8>)>,
+    /// Character → index into `fonts`, or `None` if nothing has it.
+    by_char: std::collections::HashMap<char, Option<usize>>,
+}
+
+/// Distinct fallback files kept in memory. A terminal needs a handful.
+const MAX_FALLBACK_FONTS: usize = 8;
+/// Skip anything larger (a full CJK collection is 20+ MB).
+const MAX_FALLBACK_BYTES: u64 = 16 << 20;
+
+impl Fallback {
+    /// The font that has `ch`, loading it on first use. O(1) after the first
+    /// lookup of a character; the first costs one `fc-match` (a few ms).
+    fn font_for(&mut self, ch: char) -> Option<FontRef<'_>> {
+        let idx = match self.by_char.get(&ch) {
+            Some(i) => *i,
+            None => {
+                let i = self.find(ch);
+                self.by_char.insert(ch, i);
+                i
+            }
+        }?;
+        FontRef::from_index(&self.fonts[idx].1, 0)
+    }
+
+    fn find(&mut self, ch: char) -> Option<usize> {
+        let has = |data: &[u8]| FontRef::from_index(data, 0).is_some_and(|f| f.charmap().map(ch) != 0);
+        if let Some(i) = self.fonts.iter().position(|(_, d)| has(d)) {
+            return Some(i);
+        }
+        let path = fc_match(ch)?;
+        if self.fonts.len() >= MAX_FALLBACK_FONTS || std::fs::metadata(&path).ok()?.len() > MAX_FALLBACK_BYTES {
+            return None;
+        }
+        let data = std::fs::read(&path).ok()?;
+        // fontconfig names its best match even when nothing has the
+        // character; only keep a font that really covers it.
+        if !has(&data) {
+            return None;
+        }
+        self.fonts.push((path, data));
+        Some(self.fonts.len() - 1)
+    }
+}
+
+/// The file fontconfig picks for a character, if fontconfig is installed.
+fn fc_match(ch: char) -> Option<String> {
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", &format!(":charset={:x}", ch as u32)])
+        .output()
+        .ok()?;
+    let path = String::from_utf8(out.stdout).ok()?;
+    (out.status.success() && !path.is_empty()).then_some(path)
 }
 
 impl Fonts {
@@ -109,6 +173,7 @@ impl Fonts {
             ctx: ScaleContext::new(),
             px,
             metrics: CellMetrics { width, height, baseline, underline, stroke, strike },
+            fallback: Fallback::default(),
         }
     }
 
@@ -134,8 +199,11 @@ impl Fonts {
         let font = self.faces[face as usize];
         let mut gid = font.charmap().map(ch);
         if gid == 0 {
-            // Not in the face. A system fallback chain is future work; until
-            // then, the replacement character, which the subset keeps.
+            if let Some(b) = self.rasterize_fallback(ch, cells) {
+                return b;
+            }
+            // Nothing on the system has it either: the replacement character,
+            // which the subset keeps.
             gid = font.charmap().map('\u{FFFD}');
         }
         let mut scaler = self.ctx.builder(font).size(self.px).hint(true).build();
@@ -158,11 +226,57 @@ impl Fonts {
         }
         b
     }
+
+    /// A character from a system font, on the terminal's baseline, scaled
+    /// down if it is wider than its cells and centred across them.
+    fn rasterize_fallback(&mut self, ch: char, cells: u32) -> Option<Bitmap> {
+        let (px, m) = (self.px, self.metrics);
+        let font = self.fallback.font_for(ch)?;
+        let gid = font.charmap().map(ch);
+        let room = (cells * m.width) as f32;
+        let adv = font.glyph_metrics(&[]).scale(px).advance_width(gid);
+        // Fit the advance to the cells; never scale up.
+        let size = if adv > room && adv > 0.0 { px * room / adv } else { px };
+        let mut scaler = self.ctx.builder(font).size(size).hint(true).build();
+        let img = Render::new(&[Source::Outline]).format(Format::Alpha).render(&mut scaler, gid)?;
+        let adv = adv * size / px;
+        let p = img.placement;
+        Some(Bitmap {
+            left: p.left + ((room - adv).max(0.0) / 2.0) as i32,
+            top: m.baseline as i32 - p.top,
+            width: p.width,
+            height: p.height,
+            data: img.data,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Characters the embedded face lacks come from a system font, not U+FFFD.
+    /// Depends on the machine having one with `✔` (DejaVu Sans almost always).
+    #[test]
+    fn a_missing_symbol_comes_from_a_system_font() {
+        let mut f = Fonts::new(12.5, 17);
+        assert!(!f.covers('✔'), "the embedded face gained ✔; pick another test character");
+        if fc_match('✔').is_none() {
+            eprintln!("SKIPPED: no fontconfig");
+            return;
+        }
+        let check = f.rasterize('✔', Face::Regular, 1);
+        let replacement = f.rasterize('\u{FFFD}', Face::Regular, 1);
+        assert!(!check.is_empty());
+        assert_ne!(check.data, replacement.data, "✔ drew as the replacement character");
+        // Inside its cell, on the terminal's rows.
+        assert!(check.left >= 0 && check.left as u32 + check.width <= f.metrics.width + 1, "{check:?}");
+        assert!(check.top >= 0 && (check.top as u32 + check.height) <= f.metrics.height + 1);
+        // A character nobody has falls back to U+FFFD, and is asked once.
+        let none = f.rasterize('\u{10FFFD}', Face::Regular, 1);
+        assert_eq!(none.data, replacement.data);
+        assert!(f.fallback.by_char.contains_key(&'\u{10FFFD}'));
+    }
 
     #[test]
     fn metrics_at_the_default_size_are_whole_pixels_and_sane() {

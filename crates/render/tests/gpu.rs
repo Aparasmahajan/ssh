@@ -284,3 +284,16 @@ fn damage_only_frames_match_a_full_redraw() {
         assert!(partial == full, "step {i}: damage-only frame differs from a full redraw");
     }
 }
+
+#[test]
+fn symbols_missing_from_the_font_draw_from_a_system_font() {
+    let Some(mut rig) = rig(2, 40) else { return };
+    let mut screen = Screen::new(2, 40);
+    Parser::new().advance(&mut screen, "└─$ paras㉿mahajan ✔ ✘ ⚙ ⨯ → ok".as_bytes());
+    let img = rig.draw(&screen);
+    rig.dump("symbols", &img);
+    let bg = hex(Palette::default().bg);
+    // `㉿` takes columns 9-10, so `✔` is at 19. Both must have ink.
+    assert!(rig.cell_ink(&img, 0, 9, bg) + rig.cell_ink(&img, 0, 10, bg) > 6, "㉿ drew nothing");
+    assert!(rig.cell_ink(&img, 0, 19, bg) > 3, "✔ drew nothing");
+}

@@ -2187,8 +2187,11 @@ code was removed.
 - The webview still polls snapshots and serializes changed rows while the GPU
   path draws. It needs them for selection text and the overlay fallback; a
   text-only snapshot would cut that cost.
-- **No fallback fonts.** Anything outside the subset (CJK, emoji) draws as
-  U+FFFD. Needs a lazy system lookup, plus an RGBA atlas for colour emoji.
+- ~~No fallback fonts.~~ Missing characters now come from a system font,
+  found with `fc-match` on first use and cached per character (`font.rs`,
+  `Fallback`): `㉿` in Kali's prompt, `✔ ✘ ⚙ ⨯`, symbols. Up to 8 files of
+  at most 16 MB each. Colour emoji still draw as U+FFFD (needs an RGBA
+  atlas); CJK is out of scope.
 - Rounded corners are drawn square; Powerline separators come from the font.
 - Cell metrics must come from Rust once the GPU path is live. The canvas
   measures fractional advances (7.5 px) and would disagree on column count.
