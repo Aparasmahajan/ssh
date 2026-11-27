@@ -2183,7 +2183,7 @@ code was removed.
 - **Release binary size cost unmeasured** (wgpu + swash + fonts).
 - Wayland, Windows and macOS use the canvas. HiDPI is coded (device-pixel
   surfaces and font size) but untested.
-- Refresh rate is fixed at 60 Hz (§14.6 wants the panel's rate).
+- ~~Refresh rate is fixed at 60 Hz.~~ Output frames follow the refresh rate of the monitor the window is on (GDK), 30–360 Hz; untested above 60 Hz (no such panel here).
 - The webview still polls snapshots and serializes changed rows while the GPU
   path draws. It needs them for selection text and the overlay fallback; a
   text-only snapshot would cut that cost.

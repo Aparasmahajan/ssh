@@ -31,7 +31,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -47,9 +47,25 @@ use crate::session::{registry, SessionId};
 
 /// Inset of the text from the pane edge, CSS px. The canvas path's PADDING.
 const PAD_CSS: f64 = 6.0;
-/// Output frames are coalesced to this (§5.4). 60 Hz; §14.6 wants the real
-/// refresh rate, which is not read yet.
-const FRAME: Duration = Duration::from_micros(16_667);
+/// Output frames are coalesced to this interval (§5.4), in µs: the refresh
+/// rate of the monitor the window is on (§14.6: "don't hardcode 60 Hz on a
+/// 144 Hz panel"). 60 Hz until a pane reports. Keystrokes never wait for it.
+static FRAME_US: AtomicU64 = AtomicU64::new(16_667);
+
+fn frame() -> Duration {
+    Duration::from_micros(FRAME_US.load(Ordering::Relaxed))
+}
+
+/// Follow the monitor `window` is on. Main thread. Rates outside 30–360 Hz
+/// are ignored as bogus (some drivers report 0).
+fn track_refresh(window: &gtk::gdk::Window) {
+    let display = window.display();
+    let Some(mon) = display.monitor_at_window(window) else { return };
+    let mhz = mon.refresh_rate();
+    if (30_000..=360_000).contains(&mhz) {
+        FRAME_US.store(1_000_000_000 / mhz as u64, Ordering::Relaxed);
+    }
+}
 /// After a keystroke, output is drawn the moment it arrives for this long.
 /// Measured on the real display: polling for the echo every 2 ms instead cost
 /// a steady 2.1 ms of the keystroke budget.
@@ -263,6 +279,9 @@ pub fn set(window: &tauri::WebviewWindow, st: PaneState) -> Result<PaneInfo, Str
 
     let exists = CHILDREN.with(|c| c.borrow().contains_key(&st.pane));
     let (ox, oy) = webview_origin(window);
+    if let Some(top) = window.gtk_window().ok().and_then(|w| w.window()) {
+        track_refresh(&top);
+    }
     let geom = (ox + st.rect.x.round() as i32, oy + st.rect.y.round() as i32, st.rect.w.round().max(1.0) as i32, st.rect.h.round().max(1.0) as i32);
     if exists {
         let mut mapped = false;
@@ -670,7 +689,7 @@ fn run(rx: Receiver<Msg>, app: tauri::AppHandle) {
         if woke || now >= next_frame {
             st.draw_all();
             if now >= next_frame {
-                next_frame = now + FRAME;
+                next_frame = now + frame();
             }
         }
     }
