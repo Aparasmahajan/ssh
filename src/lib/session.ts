@@ -45,6 +45,8 @@ export interface Snapshot {
   app_cursor: boolean;
   /** DECTCEM. False while a full-screen program has hidden the cursor. */
   cursor_visible: boolean;
+  /** Mouse events the program asked for: 0 none, 9, 1000, 1002 or 1003. */
+  mouse: number;
 }
 
 /** A shell this machine can actually start. */
@@ -66,6 +68,22 @@ export const snapshotSession = (id: number, since: number) =>
 
 export const resizeSession = (id: number, rows: number, cols: number) =>
   invoke<void>("session_resize", { id, rows, cols });
+
+/** A mouse event for the program in the session. Rust encodes it under the
+ *  program's current mode; false means it did not ask for this event. */
+export interface MouseInput {
+  action: "press" | "release" | "move";
+  /** 0 left, 1 middle, 2 right, 64 wheel up, 65 wheel down, -1 none. */
+  button: number;
+  row: number;
+  col: number;
+  shift: boolean;
+  alt: boolean;
+  ctrl: boolean;
+}
+
+export const mouseSession = (id: number, event: MouseInput) =>
+  invoke<boolean>("session_mouse", { id, event });
 
 export const scrollSession = (id: number, delta: number) =>
   invoke<number>("session_scroll", { id, delta });

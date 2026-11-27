@@ -89,6 +89,9 @@ pub struct Snapshot {
     pub scroll_max: usize,
     /// DECCKM: the keyboard encoder must send `ESC O A` for Up, not `ESC [ A`.
     pub app_cursor: bool,
+    /// Mouse events the program asked for: 0 (none), 9, 1000, 1002 or 1003.
+    /// While non-zero the page sends mouse events instead of selecting.
+    pub mouse: u16,
     /// DECTCEM. Full-screen programs hide the cursor while they draw; a block
     /// left behind on whatever cell they last touched is visual noise.
     pub cursor_visible: bool,
@@ -1195,6 +1198,7 @@ impl Session {
             scroll_offset: offset,
             scroll_max,
             app_cursor: modes.app_cursor,
+            mouse: modes.mouse.mode(),
             // Hidden while scrolled back too: the caret belongs to the live
             // screen, not to a row of history that happens to share its index.
             cursor_visible: modes.cursor_visible && offset == 0,
@@ -1260,6 +1264,15 @@ impl Session {
     /// DECCKM, for the native key encoder (`crate::keys`).
     pub fn app_cursor(&self) -> bool {
         self.inner.lock().map(|g| g.screen.modes().app_cursor).unwrap_or(false)
+    }
+
+    /// The bytes a mouse event becomes under the modes the program set right
+    /// now, or `None` if it did not ask for this event. Checked here, not by
+    /// the page, so a stale snapshot can never send mouse bytes to a shell.
+    pub fn mouse_bytes(&self, ev: &opspilot_core_term::mouse::Event) -> Option<Vec<u8>> {
+        let g = self.inner.lock().ok()?;
+        let m = g.screen.modes();
+        opspilot_core_term::mouse::encode(ev, m.mouse, m.mouse_sgr)
     }
 
     /// The counter the reader bumps on every change. The renderer compares it

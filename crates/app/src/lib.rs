@@ -45,6 +45,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         app_reset,
         session_open,
         session_write,
+        session_mouse,
         session_snapshot,
         session_resize,
         session_scroll,
@@ -191,6 +192,53 @@ fn session_write(id: SessionId, bytes: Vec<u8>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     gpu_term::wake();
     Ok(())
+}
+
+/// A mouse event over a terminal, from the page.
+#[derive(serde::Deserialize)]
+struct MouseInput {
+    /// "press", "release" or "move".
+    action: String,
+    /// 0 left, 1 middle, 2 right, 64 wheel up, 65 wheel down, -1 none.
+    button: i32,
+    row: usize,
+    col: usize,
+    #[serde(default)]
+    shift: bool,
+    #[serde(default)]
+    alt: bool,
+    #[serde(default)]
+    ctrl: bool,
+}
+
+/// Report a mouse event to the program in session `id`, if it asked for that
+/// kind (`?1000` and friends). True if bytes were sent; false means the page
+/// should treat the event as its own (selection, scrollback).
+#[tauri::command]
+fn session_mouse(id: SessionId, event: MouseInput) -> Result<bool, String> {
+    use opspilot_core_term::mouse::{Action, Button, Event};
+    let action = match event.action.as_str() {
+        "press" => Action::Press,
+        "release" => Action::Release,
+        "move" => Action::Move,
+        other => return Err(format!("unknown mouse action {other:?}")),
+    };
+    let button = match event.button {
+        0 => Button::Left,
+        1 => Button::Middle,
+        2 => Button::Right,
+        64 => Button::WheelUp,
+        65 => Button::WheelDown,
+        -1 => Button::None,
+        other => return Err(format!("unknown mouse button {other}")),
+    };
+    let ev = Event { action, button, row: event.row, col: event.col, shift: event.shift, alt: event.alt, ctrl: event.ctrl };
+    let session = registry().get(id)?;
+    let Some(bytes) = session.mouse_bytes(&ev) else { return Ok(false) };
+    session.write(&bytes)?;
+    #[cfg(target_os = "linux")]
+    gpu_term::wake();
+    Ok(true)
 }
 
 /* ---- GPU terminal (crate::gpu_term) ----------------------------------------- */

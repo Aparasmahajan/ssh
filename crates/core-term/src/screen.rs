@@ -52,6 +52,10 @@ pub struct Modes {
     pub bracketed_paste: bool,
     /// `?25` DECTCEM. Full-screen programs hide the cursor while they draw.
     pub cursor_visible: bool,
+    /// `?9`/`?1000`/`?1002`/`?1003`: which mouse events the program wants.
+    pub mouse: crate::mouse::Tracking,
+    /// `?1006`: report them in SGR form.
+    pub mouse_sgr: bool,
 }
 
 impl Default for Modes {
@@ -60,6 +64,8 @@ impl Default for Modes {
             app_cursor: false,
             bracketed_paste: false,
             cursor_visible: true,
+            mouse: crate::mouse::Tracking::Off,
+            mouse_sgr: false,
         }
     }
 }
@@ -93,6 +99,16 @@ impl Screen {
             1 => self.modes.app_cursor = on,
             25 => self.modes.cursor_visible = on,
             2004 => self.modes.bracketed_paste = on,
+            1006 => self.modes.mouse_sgr = on,
+            9 | 1000 | 1002 | 1003 => {
+                let t = crate::mouse::Tracking::from_mode(mode).unwrap_or_default();
+                if on {
+                    self.modes.mouse = t;
+                } else if self.modes.mouse == t {
+                    // Resetting a mode that is not the active one changes nothing.
+                    self.modes.mouse = crate::mouse::Tracking::Off;
+                }
+            }
             // 1049 / 1047 / 47: alternate screen
             1049 | 1047 | 47 => {
                 if on {
@@ -694,6 +710,25 @@ mod tests {
         assert!(!s.modes().cursor_visible);
         feed(&mut s, b"\x1b[?25h");
         assert!(s.modes().cursor_visible);
+    }
+
+    #[test]
+    fn mouse_modes_follow_decset_and_reset_with_ris() {
+        use crate::mouse::Tracking;
+        let mut s = Screen::new(5, 20);
+        // What htop sends.
+        feed(&mut s, b"\x1b[?1000h\x1b[?1006h");
+        assert_eq!((s.modes().mouse, s.modes().mouse_sgr), (Tracking::Click, true));
+        feed(&mut s, b"\x1b[?1002h");
+        assert_eq!(s.modes().mouse, Tracking::Drag);
+        // Resetting a mode that is not active leaves the active one.
+        feed(&mut s, b"\x1b[?1000l");
+        assert_eq!(s.modes().mouse, Tracking::Drag);
+        feed(&mut s, b"\x1b[?1002l");
+        assert_eq!(s.modes().mouse, Tracking::Off);
+        // A crashed TUI leaves it on; `reset` must turn it off.
+        feed(&mut s, b"\x1b[?1003h\x1b[?1006h\x1bc");
+        assert_eq!((s.modes().mouse, s.modes().mouse_sgr), (Tracking::Off, false));
     }
 
     #[test]

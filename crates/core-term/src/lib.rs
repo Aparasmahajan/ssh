@@ -17,6 +17,7 @@
 //!   · Rendering. That is `opspilot-render`, which reads these planes directly.
 
 pub mod grid;
+pub mod mouse;
 pub mod params;
 pub mod parser;
 pub mod predict;

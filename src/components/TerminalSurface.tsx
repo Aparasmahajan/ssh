@@ -8,6 +8,8 @@ import {
   pasteInto,
   resizeSession,
   scrollSession,
+  mouseSession,
+  type MouseInput,
   snapshotSession,
   writeSession,
   type ClipboardSelection,
@@ -170,6 +172,10 @@ export function TerminalSurface({
   const selColor = useRef<string>("");
   /** Input modes from the latest snapshot — DECCKM changes what arrows send. */
   const modes = useRef<KeyModes>({ appCursor: false });
+  /** Mouse reporting the program asked for (0 = none). Shift overrides it. */
+  const mouseMode = useRef(0);
+  /** Last cell a motion report went out for: report cell changes only. */
+  const lastMouseCell = useRef<string>("");
   const cursorVisible = useRef(true);
 
   const sessionId = useRef<number | null>(null);
@@ -415,6 +421,24 @@ export function TerminalSurface({
     };
   }, []);
 
+  /** Send a mouse event to the program if it asked for mouse reporting and
+   *  Shift is not held (Shift keeps selection, as in xterm). True if taken. */
+  const reportMouse = useCallback(
+    (action: MouseInput["action"], button: number, e: { clientX: number; clientY: number; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }) => {
+      const id = sessionId.current;
+      if (id === null || mouseMode.current === 0 || e.shiftKey) return false;
+      const p = cellAt(e.clientX, e.clientY);
+      if (action === "move") {
+        const key = `${p.row}:${p.col}:${button}`;
+        if (key === lastMouseCell.current) return true;
+        lastMouseCell.current = key;
+      }
+      quiet(mouseSession(id, { action, button, row: p.row, col: p.col, shift: false, alt: e.altKey, ctrl: e.ctrlKey }));
+      return true;
+    },
+    [cellAt],
+  );
+
   /* ---- Open the session -------------------------------------------------- */
 
   const fitToBox = useCallback((): { rows: number; cols: number } => {
@@ -552,6 +576,7 @@ export function TerminalSurface({
           generation.current = snap.generation;
           cursor.current = { row: snap.cursor_row, col: snap.cursor_col };
           modes.current = { appCursor: snap.app_cursor };
+          mouseMode.current = snap.mouse;
           cursorVisible.current = snap.cursor_visible;
           gridRef.current = { rows: snap.rows, cols: snap.cols };
           if (!snap.alive) setExited(true);
@@ -794,11 +819,18 @@ export function TerminalSurface({
   const onWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
     const id = sessionId.current;
     if (id === null) return;
+    // A program with mouse reporting gets the wheel (scroll in htop, less,
+    // vim); Shift+wheel still scrolls history.
+    if (mouseMode.current !== 0 && !e.shiftKey && e.deltaY !== 0) {
+      const notches = Math.max(1, Math.min(5, Math.round(Math.abs(e.deltaMode === 1 ? e.deltaY / 3 : e.deltaY / 100))));
+      for (let i = 0; i < notches; i++) reportMouse("press", e.deltaY < 0 ? 64 : 65, e);
+      return;
+    }
     // deltaY > 0 is "toward the user" = forward in time = out of history.
     const lines = e.deltaMode === 1 ? e.deltaY : e.deltaY / 40;
     const delta = Math.round(-lines * 3);
     if (delta !== 0) quiet(scrollSession(id, delta));
-  }, []);
+  }, [reportMouse]);
 
   /** Where keystrokes and pastes go: this pane, or every pane in the tab while
    *  broadcasting (Step 9). Never "every open session" — a background tab must
@@ -871,6 +903,31 @@ export function TerminalSurface({
 
   const onMouseDown = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      // A program that asked for the mouse gets every button, and the drag
+      // and release that follow, wherever the pointer goes.
+      if (e.button <= 2 && reportMouse("press", e.button, e)) {
+        e.preventDefault();
+        wrapRef.current?.focus();
+        endDrag.current?.();
+        clearSelection();
+        const button = e.button;
+        const move = (ev: MouseEvent) => {
+          reportMouse("move", button, ev);
+        };
+        const stop = () => {
+          window.removeEventListener("mousemove", move);
+          window.removeEventListener("mouseup", up);
+          endDrag.current = null;
+        };
+        const up = (ev: MouseEvent) => {
+          stop();
+          reportMouse("release", button, ev);
+        };
+        window.addEventListener("mousemove", move);
+        window.addEventListener("mouseup", up);
+        endDrag.current = stop;
+        return;
+      }
       // Middle button: paste PRIMARY, as every X11 and Wayland terminal does.
       if (e.button === 1) {
         e.preventDefault();
@@ -931,7 +988,7 @@ export function TerminalSurface({
       window.addEventListener("mouseup", up);
       endDrag.current = stop;
     },
-    [cellAt, clearSelection, drawSelection, paste, publishPrimary],
+    [cellAt, clearSelection, drawSelection, paste, publishPrimary, reportMouse],
   );
 
   // A pane closed mid-drag must not leave listeners on the window.
@@ -1050,6 +1107,13 @@ export function TerminalSurface({
         onBlur={() => syncNow.current()}
         onWheel={onWheel}
         onMouseDown={onMouseDown}
+        onMouseMove={(e) => {
+          // ?1003 wants motion with no button held, too.
+          if (mouseMode.current === 1003 && e.buttons === 0) reportMouse("move", -1, e);
+        }}
+        onContextMenu={(e) => {
+          if (mouseMode.current !== 0 && !e.shiftKey) e.preventDefault();
+        }}
         className="term relative min-h-0 flex-1 cursor-text outline-none focus-visible:outline-none"
       >
         <canvas ref={canvasRef} className="block h-full w-full" />
