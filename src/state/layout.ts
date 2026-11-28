@@ -7,6 +7,7 @@ export const MODULES = [
   { id: "docker", glyph: "▣", label: "Docker" },
   { id: "kubernetes", glyph: "⎈", label: "Kubernetes" },
   { id: "databases", glyph: "⛁", label: "Databases" },
+  { id: "logs", glyph: "≣", label: "Logs" },
   { id: "transfers", glyph: "⇅", label: "Transfers" },
   { id: "settings", glyph: "⚙", label: "Settings" },
 ] as const;

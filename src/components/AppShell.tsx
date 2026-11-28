@@ -3,7 +3,7 @@ import { TREE_MAX, TREE_MIN, useLayout, type ModuleId } from "@/state/layout";
 
 /** Modules whose panel keeps state worth keeping (a DB connection and its
  *  result, a selected row) — kept mounted after first use. */
-const KEEP_MOUNTED: readonly ModuleId[] = ["docker", "databases", "kubernetes"];
+const KEEP_MOUNTED: readonly ModuleId[] = ["docker", "databases", "kubernetes", "logs"];
 import { useSessions } from "@/state/sessions";
 import { CHORD, isAppChord } from "@/lib/platform";
 import { isFontZoomKey, useSettings } from "@/state/settings";
@@ -39,6 +39,7 @@ import { VaultPanel } from "./VaultPanel";
 import { Landing } from "./Landing";
 import { DockerPanel } from "./DockerPanel";
 import { DatabasesPanel } from "./DatabasesPanel";
+import { LogsPanel } from "./LogsPanel";
 import { KubernetesPanel } from "./KubernetesPanel";
 import { PaneTree } from "./PaneTree";
 import { usePanes } from "@/state/panes";
@@ -301,6 +302,7 @@ export function AppShell({ fallbackHosts }: { fallbackHosts: readonly Host[] }) 
                 <div key={m} className={activeModule === m ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
                   {m === "docker" && <DockerPanel active={activeModule === m} />}
                   {m === "databases" && <DatabasesPanel active={activeModule === m} />}
+                  {m === "logs" && <LogsPanel active={activeModule === m} />}
                   {m === "kubernetes" && <KubernetesPanel active={activeModule === m} />}
                 </div>
               ) : null,

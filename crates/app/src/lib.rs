@@ -14,6 +14,7 @@ pub mod keys;
 #[cfg(all(target_os = "linux", feature = "latency-probe"))]
 pub(crate) mod latency_probe;
 pub mod localfs;
+pub mod logs;
 pub mod remote;
 pub mod session;
 pub mod shells;
@@ -67,6 +68,11 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         db_close,
         db_run,
         db_export,
+        log_open,
+        log_poll,
+        log_lines,
+        log_search,
+        log_close,
         db_cancel,
         db_window,
         db_set_view,
@@ -403,6 +409,33 @@ async fn db_close(session: u32) -> Result<(), String> {
 #[tauri::command]
 async fn db_run(session: u32, sql: String) -> Result<u64, String> {
     db::run(session, sql).await
+}
+
+/* ---- Logs (crate::logs) ------------------------------------------------------ */
+
+#[tauri::command]
+async fn log_open(path: String) -> Result<logs::Status, String> {
+    blocking(move || logs::open(&path)).await
+}
+
+#[tauri::command]
+async fn log_poll(id: u32, path: String, follow: bool) -> Result<logs::Status, String> {
+    blocking(move || logs::poll(id, path, follow)).await
+}
+
+#[tauri::command]
+async fn log_lines(id: u32, from: u64, count: usize) -> Result<Vec<String>, String> {
+    blocking(move || logs::lines(id, from, count)).await
+}
+
+#[tauri::command]
+async fn log_search(id: u32, query: String, regex: bool, ignore_case: bool) -> Result<opspilot_core_log::Found, String> {
+    blocking(move || logs::search(id, query, regex, ignore_case)).await
+}
+
+#[tauri::command]
+async fn log_close(id: u32) -> Result<(), String> {
+    blocking(move || logs::close(id)).await
 }
 
 /// Stream a query's full result to CSV in the Downloads folder.

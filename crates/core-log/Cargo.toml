@@ -1,0 +1,20 @@
+[package]
+name = "opspilot-core-log"
+description = "Large log files: mmap, sparse line index, parallel search, follow (CLAUDE.md §9)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# CLAUDE.md §16, size notes:
+# - memmap2: the file is mapped, never read whole (§9). A few hundred lines,
+#   no dependencies beyond libc. New.
+# - memchr: newline and literal search (SIMD). Already in the binary.
+# - regex: lazy DFA, linear time, no catastrophic backtracking (§5.8).
+#   Already in the binary.
+# Parallelism is std::thread::scope over a few chunks; no rayon.
+[dependencies]
+memmap2 = "0.9"
+memchr = "2"
+regex = "1"
+serde.workspace = true

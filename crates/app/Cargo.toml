@@ -13,6 +13,7 @@ serde.workspace = true
 # The terminal engine. No longer optional: a session IS a terminal, so there is
 # no configuration in which the app is useful without it.
 opspilot-core-term = { path = "../core-term" }
+opspilot-core-log = { path = "../core-log" }
 
 # SSH and SFTP. Feature-gating this per §3 was considered and rejected: a tool
 # whose name is "unified engineering workspace" has no configuration in which
