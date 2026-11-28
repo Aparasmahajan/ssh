@@ -135,8 +135,19 @@ impl Session {
     /// Start `sql`. Returns at once; rows stream into the returned query.
     /// Call on a tokio runtime.
     pub fn run(&self, sql: String) -> Query {
+        self.start(Query::new(), sql)
+    }
+
+    /// Run `sql` uncapped for an export: drain it with
+    /// [`crate::export::write_csv`]. Replaces the current query like
+    /// [`Session::run`] (a cursor parked by the grid would otherwise hold the
+    /// connection), and is cancelled the same way.
+    pub fn run_export(&self, sql: String) -> Query {
+        self.start(Query::for_export(), sql)
+    }
+
+    fn start(&self, q: Query, sql: String) -> Query {
         self.cancel();
-        let q = Query::new();
         let sink = q.sink();
         let task = match &self.conn {
             Conn::Pg { client, .. } => {

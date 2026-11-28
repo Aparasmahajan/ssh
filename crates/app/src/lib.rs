@@ -66,6 +66,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         db_open,
         db_close,
         db_run,
+        db_export,
         db_cancel,
         db_window,
         db_set_view,
@@ -402,6 +403,12 @@ async fn db_close(session: u32) -> Result<(), String> {
 #[tauri::command]
 async fn db_run(session: u32, sql: String) -> Result<u64, String> {
     db::run(session, sql).await
+}
+
+/// Stream a query's full result to CSV in the Downloads folder.
+#[tauri::command]
+async fn db_export(session: u32, sql: String) -> Result<db::Exported, String> {
+    db::export(session, sql).await
 }
 
 #[tauri::command]

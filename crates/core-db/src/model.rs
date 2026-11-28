@@ -201,6 +201,9 @@ pub struct Shared {
     /// the server, so a server-side cancel would hit the NEXT query instead.
     parked: AtomicBool,
     started: Instant,
+    /// An export: no row or byte cap, and its batches are drained to disk
+    /// as they land instead of kept (see `export.rs`).
+    uncapped: bool,
     /// Milliseconds spent parked waiting for the UI to scroll. Subtracted from
     /// the reported time: a cursor idling while someone reads the first page
     /// is not the database being slow.
@@ -229,6 +232,17 @@ pub enum Wait {
 
 impl Query {
     pub fn new() -> Query {
+        Query::make(false)
+    }
+
+    /// A query whose rows go to a file: uncapped, and drained as it runs so
+    /// memory holds a couple of batches at most (§11: "A CSV export must
+    /// never materialize in RAM").
+    pub fn for_export() -> Query {
+        Query::make(true)
+    }
+
+    fn make(uncapped: bool) -> Query {
         Query(Arc::new(Shared {
             data: Mutex::new(Data::default()),
             generation: AtomicU64::new(1),
@@ -238,8 +252,32 @@ impl Query {
             done: AtomicBool::new(false),
             parked: AtomicBool::new(false),
             started: Instant::now(),
+            uncapped,
             waited_ms: AtomicU64::new(0),
         }))
+    }
+
+    /// Replace the query's message (shown where a statement's result goes).
+    pub fn set_message(&self, message: String) {
+        if let Ok(mut d) = self.0.data.lock() {
+            d.message = Some(message);
+        }
+        self.bump();
+    }
+
+    /// Take the batches that have landed, with the columns and the end state.
+    /// For exports: what is taken is gone from the query.
+    pub fn drain(&self) -> Drained {
+        let Ok(mut d) = self.0.data.lock() else {
+            return Drained { columns: Vec::new(), chunks: Vec::new(), done: true, error: Some("poisoned".into()) };
+        };
+        d.starts.clear();
+        Drained {
+            columns: d.columns.clone(),
+            chunks: std::mem::take(&mut d.chunks),
+            done: d.done,
+            error: d.error.clone(),
+        }
     }
 
     pub fn sink(&self) -> Sink {
@@ -281,7 +319,7 @@ impl Query {
     /// Ask for at least `rows` loaded. Monotonic: scrolling back up never
     /// un-asks.
     pub fn want(&self, rows: u64) {
-        let rows = rows.min(MAX_ROWS as u64);
+        let rows = if self.0.uncapped { rows } else { rows.min(MAX_ROWS as u64) };
         if self.0.demand.fetch_max(rows, Ordering::AcqRel) < rows {
             self.0.wake.notify_waiters();
         }
@@ -512,7 +550,7 @@ impl Sink {
     }
 
     fn full_after(&self, extra: usize) -> bool {
-        self.published + extra >= MAX_ROWS || self.bytes >= MAX_BYTES
+        !self.q.0.uncapped && (self.published + extra >= MAX_ROWS || self.bytes >= MAX_BYTES)
     }
 
     /// True when the row or byte cap is reached; the engine should stop.
@@ -677,8 +715,16 @@ fn locate(starts: &[usize], row: usize) -> Option<(usize, usize)> {
     Some((i, row - starts[i]))
 }
 
+/// Batches taken from a query by [`Query::drain`].
+pub struct Drained {
+    pub columns: Vec<ColumnMeta>,
+    pub chunks: Vec<Vec<ArrayRef>>,
+    pub done: bool,
+    pub error: Option<String>,
+}
+
 /// Display text of one cell, cut at `max` bytes (on a char boundary).
-fn cell_text(a: &ArrayRef, i: usize, max: usize) -> Option<String> {
+pub(crate) fn cell_text(a: &ArrayRef, i: usize, max: usize) -> Option<String> {
     if a.is_null(i) {
         return None;
     }

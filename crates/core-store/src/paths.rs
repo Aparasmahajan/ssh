@@ -152,6 +152,12 @@ pub fn resolve(stored: &str) -> String {
     }
 }
 
+/// Where exports go when no path is given: the user's Downloads folder, else
+/// their home directory.
+pub fn downloads() -> PathBuf {
+    dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

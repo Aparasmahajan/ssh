@@ -51,6 +51,9 @@ export const dbOpen = (profile: string, password: string | null) =>
   invoke<DbOpened>("db_open", password === null ? { profile } : { profile, password });
 export const dbClose = (session: number) => invoke<void>("db_close", { session });
 export const dbRun = (session: number, sql: string) => invoke<number>("db_run", { session, sql });
+/** Stream the query's full result to a CSV in Downloads. Resolves when done. */
+export const dbExport = (session: number, sql: string) =>
+  invoke<{ rows: number; path: string }>("db_export", { session, sql });
 export const dbCancel = (session: number) => invoke<void>("db_cancel", { session });
 export const dbWindow = (session: number, offset: number, limit: number) =>
   invoke<DbWindow | null>("db_window", { session, offset, limit });

@@ -7,6 +7,7 @@ import {
   dbProfileSave,
   dbProfiles,
   dbRun,
+  dbExport,
   dbSetView,
   dbWindow,
   type DbOpened,
@@ -391,6 +392,27 @@ function QueryWorkspace({
   const seqRef = useRef(seq);
   seqRef.current = seq;
 
+  const [exporting, setExporting] = useState(false);
+  const [exported, setExported] = useState<string | null>(null);
+
+  /** The whole result to CSV, streamed to disk; not just the rows on screen. */
+  const exportCsv = useCallback(async () => {
+    const el = editorRef.current;
+    const text =
+      el && el.selectionStart !== el.selectionEnd ? sql.slice(el.selectionStart, el.selectionEnd) : sql;
+    setError(null);
+    setExported(null);
+    setExporting(true);
+    try {
+      const r = await dbExport(session, text);
+      setExported(`exported ${r.rows.toLocaleString()} rows to ${r.path}`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [session, sql]);
+
   const run = useCallback(async () => {
     const el = editorRef.current;
     // Run the selection if there is one — the habit every SQL client teaches.
@@ -519,13 +541,21 @@ function QueryWorkspace({
           ▶ run
         </ToolButton>
         <ToolButton
-          disabled={!win || win.done}
+          disabled={exporting}
+          onClick={() => void exportCsv()}
+          title="Run and stream the whole result to a CSV in Downloads (runs the selection if any)"
+        >
+          {exporting ? "exporting…" : "export csv"}
+        </ToolButton>
+        <ToolButton
+          disabled={!exporting && (!win || win.done)}
           onClick={() => void dbCancel(session).catch((e: unknown) => setError(String(e)))}
         >
           cancel
         </ToolButton>
         <ToolButton onClick={onDisconnect}>disconnect</ToolButton>
       </ModuleHeader>
+      {exported && <div className="num border-b-hairline border-bezel-500 px-3 py-1 text-micro text-cyan-400">{exported}</div>}
 
       <textarea
         ref={editorRef}
