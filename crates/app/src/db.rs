@@ -115,6 +115,7 @@ pub async fn open(profile_id: String, password: Option<String>) -> Result<Opened
         password,
         database: p.database.clone(),
         path,
+        tls: opspilot_core_db::tls::Tls::parse(p.tls.as_deref().unwrap_or(""))?,
     };
     let session = on_runtime(Session::open(target)).await?;
     let label = format!("{} · {}", p.name, session.label);

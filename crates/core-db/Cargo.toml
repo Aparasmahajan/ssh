@@ -11,7 +11,14 @@ tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde.workspace = true
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
-mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust"] }
+# TLS (D-30): rustls with the ring backend, both already in the binary (russh,
+# hyper-rustls); never aws-lc, which needs NASM on Windows (CLAUDE.md 18.7).
+# New code: tokio-postgres-rustls (a small adapter) and webpki-roots (Mozilla's
+# root list, MySQL's default trust store, ~250 KB).
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
+tokio-postgres-rustls = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 rusqlite = { version = "0.39", features = ["bundled", "column_decltype"] }
 arrow-array = "57"
 arrow-schema = "57"

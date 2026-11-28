@@ -43,12 +43,15 @@ pub struct Target {
     pub database: String,
     /// SQLite only: an absolute, already-resolved path.
     pub path: Option<PathBuf>,
+    /// Postgres and MySQL. Ignored for SQLite (a local file).
+    pub tls: crate::tls::Tls,
 }
 
 enum Conn {
     Pg {
         client: Arc<tokio::sync::Mutex<tokio_postgres::Client>>,
         cancel: tokio_postgres::CancelToken,
+        tls: crate::tls::Tls,
     },
     My {
         /// `None` once the connection had to be abandoned and could not be
@@ -93,11 +96,13 @@ impl Session {
                     user: t.user,
                     password: t.password,
                     database: t.database,
+                    tls: t.tls,
                 })
                 .await?;
                 Conn::Pg {
                     client: Arc::new(tokio::sync::Mutex::new(client)),
                     cancel,
+                    tls: t.tls,
                 }
             }
             Engine::Mysql => {
@@ -107,6 +112,7 @@ impl Session {
                     user: t.user,
                     password: t.password,
                     database: Some(t.database),
+                    tls: t.tls,
                 });
                 let conn = my::connect(opts.clone()).await?;
                 let id = Arc::new(AtomicU32::new(conn.id()));
@@ -233,14 +239,10 @@ impl Session {
             return;
         }
         match &self.conn {
-            Conn::Pg { cancel, .. } => {
-                let token = cancel.clone();
+            Conn::Pg { cancel, tls, .. } => {
+                let (token, tls) = (cancel.clone(), *tls);
                 tokio::spawn(async move {
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        token.cancel_query(tokio_postgres::NoTls),
-                    )
-                    .await;
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), pg::cancel(token, tls)).await;
                 });
             }
             Conn::My { opts, id, .. } => {

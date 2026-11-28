@@ -27,6 +27,7 @@ fn target(engine: Engine) -> Target {
         password: Some("opspilot".into()),
         database: "testdb".into(),
         path: None,
+        tls: opspilot_core_db::tls::Tls::Off,
     }
 }
 

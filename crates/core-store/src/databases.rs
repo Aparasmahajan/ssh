@@ -43,6 +43,9 @@ pub struct DbProfile {
     /// SQLite file. Stored portable (`~/…`), resolved at connect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// "off" (default) | "verify" | "no-verify" — see `core-db/src/tls.rs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<String>,
 }
 
 fn is_zero(p: &u16) -> bool {
@@ -142,6 +145,7 @@ mod tests {
             database: "orders".into(),
             password_ref: Some("vault:prod/orders".into()),
             path: None,
+            tls: None,
         }
     }
 

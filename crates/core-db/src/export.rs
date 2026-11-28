@@ -189,6 +189,7 @@ mod engine_tests {
             password: None,
             database: String::new(),
             path: Some(dir.join("t.db")),
+            tls: crate::tls::Tls::Off,
         };
         let session = rt.block_on(Session::open(target)).unwrap();
         let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) \

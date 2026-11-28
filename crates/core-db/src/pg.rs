@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use tokio_postgres::types::{FromSql, Kind as PgKind, Type};
 use tokio_postgres::error::SqlState;
+use tokio_postgres::config::SslMode;
 use tokio_postgres::{Client, Config, NoTls, Statement, Transaction};
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::model::{Cell, ColumnMeta, Kind, Sink, Wait};
 
@@ -25,6 +27,7 @@ pub struct Target {
     pub user: String,
     pub password: Option<String>,
     pub database: String,
+    pub tls: crate::tls::Tls,
 }
 
 /// Connect. The connection's I/O task is spawned on the caller's runtime and
@@ -49,15 +52,45 @@ pub async fn connect(t: &Target) -> Result<(Client, tokio_postgres::CancelToken)
     }
     // `connect_timeout` covers only the TCP connect. A server that accepts and
     // then never answers the startup/auth exchange would hang forever.
-    let (client, conn) = tokio::time::timeout(Duration::from_secs(20), cfg.connect(NoTls))
-        .await
-        .map_err(|_| "connect timed out after 20 s".to_string())?
-        .map_err(describe)?;
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
+    let timed_out = |_| "connect timed out after 20 s".to_string();
+    let client = match crate::tls::client_config(t.tls)? {
+        None => {
+            cfg.ssl_mode(SslMode::Disable);
+            let (client, conn) = tokio::time::timeout(Duration::from_secs(20), cfg.connect(NoTls))
+                .await
+                .map_err(timed_out)?
+                .map_err(describe)?;
+            tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            client
+        }
+        Some(config) => {
+            // Require, never prefer: a server that refuses TLS is an error,
+            // not a silent downgrade to plaintext.
+            cfg.ssl_mode(SslMode::Require);
+            let (client, conn) =
+                tokio::time::timeout(Duration::from_secs(20), cfg.connect(MakeRustlsConnect::new(config)))
+                    .await
+                    .map_err(timed_out)?
+                    .map_err(describe)?;
+            tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            client
+        }
+    };
     let cancel = client.cancel_token();
     Ok((client, cancel))
+}
+
+/// Ask the server to cancel the running query, over TLS if the session uses
+/// it (the cancel request is a separate connection).
+pub async fn cancel(token: tokio_postgres::CancelToken, tls: crate::tls::Tls) {
+    let _ = match crate::tls::client_config(tls) {
+        Ok(Some(config)) => token.cancel_query(MakeRustlsConnect::new(config)).await,
+        _ => token.cancel_query(NoTls).await,
+    };
 }
 
 /// The full error chain: tokio-postgres's Display alone is often just "db
@@ -585,5 +618,58 @@ mod tests {
             a.extend(s.as_bytes());
         }
         assert_eq!(array(&Type::TEXT, &a).unwrap(), r#"{a,"b c",""}"#);
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A server that refuses TLS (`N` to the SSLRequest) and records whether
+    /// it was asked. Returns its port.
+    async fn refusing_server(asked: Arc<std::sync::atomic::AtomicBool>) -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut head = [0u8; 8];
+                if s.read_exact(&mut head).await.is_err() {
+                    continue;
+                }
+                // SSLRequest: length 8, code 80877103.
+                if head == [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f] {
+                    asked.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = s.write_all(b"N").await;
+                }
+                // Then hang up: enough to see what the client does next.
+            }
+        });
+        port
+    }
+
+    fn target(port: u16, tls: crate::tls::Tls) -> Target {
+        Target { host: "127.0.0.1".into(), port, user: "u".into(), password: None, database: "d".into(), tls }
+    }
+
+    #[tokio::test]
+    async fn with_tls_on_a_server_that_refuses_it_is_an_error_not_plaintext() {
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let port = refusing_server(Arc::clone(&asked)).await;
+        let err = match connect(&target(port, crate::tls::Tls::NoVerify)).await {
+            Ok(_) => panic!("connected without TLS"),
+            Err(e) => e,
+        };
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst), "never asked for TLS");
+        assert!(err.to_lowercase().contains("tls") || err.to_lowercase().contains("ssl"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn with_tls_off_tls_is_never_requested() {
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let port = refusing_server(Arc::clone(&asked)).await;
+        let _ = connect(&target(port, crate::tls::Tls::Off)).await;
+        assert!(!asked.load(std::sync::atomic::Ordering::SeqCst), "asked for TLS with tls = off");
     }
 }

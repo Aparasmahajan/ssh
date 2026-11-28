@@ -20,6 +20,7 @@ pub struct Target {
     pub user: String,
     pub password: Option<String>,
     pub database: Option<String>,
+    pub tls: crate::tls::Tls,
 }
 
 pub fn opts(t: &Target) -> Opts {
@@ -36,6 +37,14 @@ pub fn opts(t: &Target) -> Opts {
         // lock it holds) until the OS gives up, which can be hours.
         .tcp_keepalive(Some(Duration::from_secs(30)))
         .tcp_nodelay(true)
+        // TLS (D-30). Verify: Mozilla's roots and the host name. No-verify:
+        // encrypted, certificate unchecked. Either way the server must agree
+        // to TLS or the connect fails; there is no plaintext fallback.
+        .ssl_opts(match t.tls {
+            crate::tls::Tls::Off => None,
+            crate::tls::Tls::Verify => Some(mysql_async::SslOpts::default()),
+            crate::tls::Tls::NoVerify => Some(mysql_async::SslOpts::default().with_danger_accept_invalid_certs(true)),
+        })
         .into()
 }
 

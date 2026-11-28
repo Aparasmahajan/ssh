@@ -527,10 +527,12 @@ cluster. It is not a polling-vs-watching difference.
 
 ---
 
-### D-30 — database connections are plaintext TCP (no TLS yet)
+### D-30 — database TLS is per profile, off by default, never a fallback
 
-tokio-postgres is used with `NoTls` and mysql_async without a TLS feature. A server
-that requires TLS refuses the connection with a clear error rather than silently
-downgrading. Use an SSH port forward (Transfers module) to reach production
-databases until TLS lands. Adding it means rustls with the `ring` provider (§18.7),
-which is already linked through kube and russh.
+Superseded the plaintext-only state. Each profile has `tls`: `off` (default, so
+existing profiles are unchanged), `verify` (Postgres: system roots via
+rustls-native-certs; MySQL: Mozilla's roots via webpki-roots; host name checked)
+or `no-verify` (encrypted, certificate unchecked, labelled in the UI). rustls on
+the `ring` provider (§18.7). With TLS on, a server that refuses it fails the
+connect: Postgres runs with `sslmode=require`, never `prefer`, which would
+silently downgrade. The remote-plaintext warning remains for `off`.

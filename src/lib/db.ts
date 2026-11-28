@@ -12,6 +12,8 @@ export interface DbProfile {
   database?: string;
   password_ref?: string | null;
   path?: string | null;
+  /** "off" (default) | "verify" | "no-verify". */
+  tls?: "off" | "verify" | "no-verify" | null;
 }
 
 export interface DbColumn {

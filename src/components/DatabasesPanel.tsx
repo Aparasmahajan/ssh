@@ -151,10 +151,13 @@ export function DatabasesPanel({ active = true }: { active?: boolean }) {
               {describe(selected)}
             </p>
             {plaintextRemote(selected) && (
-              // D-30: no TLS yet. Loud only where it matters — a remote host.
+              // Loud only where it matters: a remote host with TLS off.
               <p className="text-micro text-amber-500">
-                Unencrypted connection to a remote host. Reach it through an SSH tunnel (Transfers) instead.
+                Unencrypted connection to a remote host. Turn on TLS in the profile, or reach it through an SSH tunnel.
               </p>
+            )}
+            {selected.engine !== "sqlite" && selected.tls === "no-verify" && (
+              <p className="text-micro text-amber-500">TLS without certificate checks: encrypted, but not proof of who answers.</p>
             )}
             {needsPassword && (
               <input
@@ -234,9 +237,9 @@ function blank(): DbProfile {
   return { id: "", name: "", engine: "postgres", host: "127.0.0.1", port: 5432, user: "", database: "" };
 }
 
-/** No TLS yet (docs/DECISIONS.md D-30): flag anything that is not loopback. */
+/** TLS off to anything that is not loopback (D-30). */
 function plaintextRemote(p: DbProfile): boolean {
-  if (p.engine === "sqlite") return false;
+  if (p.engine === "sqlite" || (p.tls ?? "off") !== "off") return false;
   const h = (p.host ?? "").trim().toLowerCase();
   return !(h === "" || h === "localhost" || h === "::1" || h.startsWith("127."));
 }
@@ -335,6 +338,19 @@ function ProfileEditor({
           )}
           {field("user", input("user"))}
           {field("database", input("database"))}
+          {field(
+            "tls",
+            <select
+              value={p.tls ?? "off"}
+              onChange={(e) => setP((x) => ({ ...x, tls: e.target.value as "off" | "verify" | "no-verify" }))}
+              className="num rounded border-hairline border-bezel-500 bg-chassis-900 px-2 py-[3px] text-small text-text-hi"
+            >
+              <option value="off">off</option>
+              <option value="verify">verify (certificate and host name checked)</option>
+              <option value="no-verify">no-verify (encrypted, certificate not checked)</option>
+            </select>,
+            "With TLS on, a server that refuses it is an error; it never falls back to plaintext.",
+          )}
           {field(
             "password",
             input("password_ref", "vault:prod/orders (optional)"),
