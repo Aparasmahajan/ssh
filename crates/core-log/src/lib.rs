@@ -8,6 +8,10 @@
 //! - The index is built in **parallel** over newline-aligned chunks, on the
 //!   caller's thread (the app runs it off the UI thread). Until it finishes,
 //!   lines are still served by scanning from the start.
+//! - Building is split into [`LogFile::plan_index`] (`&self`, all the work)
+//!   and [`LogFile::apply_index`] (`&mut self`, an append). Behind a
+//!   `RwLock`, the scan holds only a read lock, so lines keep being served
+//!   while a large file indexes; the write lock lasts as long as the append.
 //! - **Search** is `memmem` for literals and the regex lazy DFA otherwise,
 //!   in parallel over the same chunks, matches mapped to line numbers and
 //!   capped.
@@ -16,6 +20,7 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use memmap2::Mmap;
@@ -26,10 +31,28 @@ pub const STRIDE: u64 = 1024;
 /// line can be megabytes).
 pub const MAX_LINE: usize = 4096;
 
+/// Bumped on every open, so a plan made for one opening of a path is never
+/// applied to a later one (rotation reopens under the same path).
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Anchors and counts for the bytes `from..to`, computed by
+/// [`LogFile::plan_index`] without changing the file.
+#[derive(Debug)]
+pub struct IndexPlan {
+    generation: u64,
+    from: u64,
+    to: u64,
+    anchors: Vec<u64>,
+    lines: u64,
+    at_line_start: bool,
+}
+
 pub struct LogFile {
     path: PathBuf,
     file: File,
     map: Option<Mmap>,
+    /// Which opening this is (see [`GENERATION`]).
+    generation: u64,
     /// Identity of the file opened, to notice rotation.
     ino: u64,
     /// `index[k]` is the byte offset where line `k * STRIDE` starts.
@@ -57,6 +80,7 @@ impl LogFile {
             path: path.to_path_buf(),
             file,
             map: None,
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             ino: inode(&meta),
             index: Vec::new(),
             lines: 0,
@@ -102,11 +126,18 @@ impl LogFile {
     /// Index whatever is not indexed yet. Parallel over `threads` chunks.
     /// O(new bytes / threads).
     pub fn index(&mut self, threads: usize) {
-        // The map field alone, so the index fields can change beside it.
-        let data: &[u8] = self.map.as_deref().unwrap_or(&[]);
+        if let Some(plan) = self.plan_index(threads) {
+            self.apply_index(plan);
+        }
+    }
+
+    /// The work of [`LogFile::index`], without changing anything: `None` if
+    /// everything mapped is indexed. O(new bytes / threads).
+    pub fn plan_index(&self, threads: usize) -> Option<IndexPlan> {
+        let data = self.bytes();
         let start = self.indexed as usize;
         if start >= data.len() {
-            return;
+            return None;
         }
         let tail = &data[start..];
         let chunks = split_at_newlines(tail, threads.max(1));
@@ -131,7 +162,7 @@ impl LogFile {
         }
         // Pass 2: anchors, i.e. starts of lines whose number is a multiple
         // of STRIDE.
-        let anchors: Vec<Vec<u64>> = std::thread::scope(|s| {
+        let per_chunk: Vec<Vec<u64>> = std::thread::scope(|s| {
             let hs: Vec<_> = chunks
                 .iter()
                 .zip(&first)
@@ -139,12 +170,29 @@ impl LogFile {
                 .collect();
             hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
         });
-        for a in anchors {
-            self.index.extend(a);
+        Some(IndexPlan {
+            generation: self.generation,
+            from: start as u64,
+            to: data.len() as u64,
+            anchors: per_chunk.concat(),
+            lines,
+            at_line_start: data.last() == Some(&b'\n'),
+        })
+    }
+
+    /// Apply a plan from [`LogFile::plan_index`]. Refused (false) if the file
+    /// was reopened or indexed further since the plan was made; plan again.
+    /// Growth in between is fine: the planned prefix is unchanged, and the
+    /// rest is the next plan's. O(anchors in the plan).
+    pub fn apply_index(&mut self, plan: IndexPlan) -> bool {
+        if plan.generation != self.generation || plan.from != self.indexed || plan.to > self.size() {
+            return false;
         }
-        self.lines = lines;
-        self.indexed = data.len() as u64;
-        self.at_line_start = data.last() == Some(&b'\n');
+        self.index.extend(plan.anchors);
+        self.lines = plan.lines;
+        self.indexed = plan.to;
+        self.at_line_start = plan.at_line_start;
+        true
     }
 
     /// Byte offset where line `n` starts, if it exists. Uses the index as far
@@ -267,20 +315,29 @@ impl LogFile {
     /// Follow the file: index growth, or reopen if it shrank or was replaced
     /// (log rotation). Returns true if anything changed.
     pub fn refresh(&mut self, threads: usize) -> Result<bool, String> {
+        let changed = self.refresh_map()?;
+        if changed {
+            self.index(threads);
+        }
+        Ok(changed)
+    }
+
+    /// The cheap half of [`LogFile::refresh`]: remap growth, or reopen a file
+    /// that shrank or was replaced, without indexing. True if anything
+    /// changed, after which [`LogFile::plan_index`] has work to do. O(1).
+    pub fn refresh_map(&mut self) -> Result<bool, String> {
         let meta = match std::fs::metadata(&self.path) {
             Ok(m) => m,
             Err(_) => return Ok(false), // rotated away, not yet recreated
         };
         if inode(&meta) != self.ino || meta.len() < self.size() {
             *self = LogFile::open(&self.path)?;
-            self.index(threads);
             return Ok(true);
         }
         if meta.len() == self.size() {
             return Ok(false);
         }
         self.remap()?;
-        self.index(threads);
         Ok(true)
     }
 }
@@ -488,6 +545,45 @@ mod tests {
         l2.index(1);
         assert_eq!(l2.search("a", false, false, 10, 1).unwrap().lines, vec![0, 2]);
         assert!(log.search("(", true, false, 10, 1).is_err(), "a bad regex is an error");
+    }
+
+    #[test]
+    fn a_plan_applies_once_and_never_to_a_reopened_file() {
+        let p = temp("plan", numbered(3000).as_bytes());
+        let mut log = LogFile::open(&p).unwrap();
+        let plan = log.plan_index(4).unwrap();
+        // Planning changed nothing: lines are still served by scanning.
+        assert_eq!((log.lines(), log.is_indexed()), (0, false));
+        assert_eq!(log.window(2999, 1), vec!["line 2999"]);
+        assert!(log.apply_index(plan));
+        let mut whole = LogFile::open(&p).unwrap();
+        whole.index(1);
+        assert_eq!((log.lines(), &log.index), (whole.lines(), &whole.index));
+        assert!(log.plan_index(4).is_none(), "nothing left to plan");
+
+        // Growth between plan and apply: the planned prefix still applies,
+        // and the next plan covers the rest.
+        let mut log = LogFile::open(&p).unwrap();
+        let plan = log.plan_index(2).unwrap();
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"line 3000\n").unwrap();
+        assert!(log.refresh_map().unwrap());
+        assert!(log.apply_index(plan));
+        assert!(!log.is_indexed());
+        log.index(2);
+        assert_eq!((log.lines(), log.window(3000, 1)), (3001, vec!["line 3000".to_string()]));
+
+        // Applied twice, or applied after a reopen: refused.
+        let mut log = LogFile::open(&p).unwrap();
+        let plan = log.plan_index(2).unwrap();
+        let again = log.plan_index(2).unwrap();
+        assert!(log.apply_index(plan));
+        assert!(!log.apply_index(again), "already indexed past it");
+        let old = LogFile::open(&p).unwrap().plan_index(2).unwrap();
+        std::fs::write(&p, b"rotated\n").unwrap();
+        let mut log = LogFile::open(&p).unwrap();
+        assert!(!log.apply_index(old), "a plan from another opening");
+        log.index(1);
+        assert_eq!(log.window(0, 5), vec!["rotated"]);
     }
 
     #[test]
