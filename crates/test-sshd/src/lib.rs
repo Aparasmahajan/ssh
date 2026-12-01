@@ -88,6 +88,17 @@ impl Sshd {
         keygen(&dir.join("user_key"));
         std::fs::copy(dir.join("user_key.pub"), dir.join("authorized_keys")).unwrap();
 
+        // The login shell is the developer's own, with their real HOME. Keep
+        // its configuration (the shells under test are real ones, §18.21) but
+        // not its history file, or every test command lands in it: zsh reads
+        // these wrappers via ZDOTDIR, bash takes HISTFILE from the environment.
+        let zdot = dir.join("zdot");
+        std::fs::create_dir_all(&zdot).unwrap();
+        for f in [".zshenv", ".zprofile", ".zlogin"] {
+            std::fs::write(zdot.join(f), format!("[ -r \"$HOME/{f}\" ] && . \"$HOME/{f}\"\n")).unwrap();
+        }
+        std::fs::write(zdot.join(".zshrc"), "[ -r \"$HOME/.zshrc\" ] && . \"$HOME/.zshrc\"\nexport HISTFILE=/dev/null\n").unwrap();
+
         let port = free_port();
         let d = dir.display();
         std::fs::write(
@@ -96,7 +107,8 @@ impl Sshd {
                 "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  AuthorizedKeysFile {d}/authorized_keys\nStrictModes no\nUsePAM no\n\
                  PasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\n\
-                 PrintMotd no\nPrintLastLog no\nLogLevel ERROR\nSubsystem sftp internal-sftp\n"
+                 PrintMotd no\nPrintLastLog no\nLogLevel ERROR\nSubsystem sftp internal-sftp\n\
+                 SetEnv ZDOTDIR={d}/zdot HISTFILE=/dev/null\n"
             ),
         )
         .unwrap();

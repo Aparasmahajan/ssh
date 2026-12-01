@@ -1872,7 +1872,16 @@ mod tests {
     /// Whatever this machine's default shell is. The tests exercise the PTY
     /// plumbing, not any particular shell's behaviour.
     fn default_shell() -> crate::shells::ShellInfo {
-        crate::shells::resolve(None).expect("a shell must exist")
+        let mut shell = crate::shells::resolve(None).expect("a shell must exist");
+        // Keep test commands out of the developer's shell history: zsh reads a
+        // throwaway .zshrc instead of ~/.zshrc (whose HISTFILE would win over
+        // the environment), and bash takes HISTFILE from the environment.
+        let zdot = std::env::temp_dir().join(format!("ops-zdot-{}", std::process::id()));
+        std::fs::create_dir_all(&zdot).unwrap();
+        std::fs::write(zdot.join(".zshrc"), "export HISTFILE=/dev/null\n").unwrap();
+        shell.env.push(("ZDOTDIR".into(), zdot.display().to_string()));
+        shell.env.push(("HISTFILE".into(), "/dev/null".into()));
+        shell
     }
 
     fn wait_until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
