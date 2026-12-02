@@ -17,6 +17,10 @@
 //!   capped.
 //! - **Follow**: growth is indexed incrementally; a file that shrank or was
 //!   replaced (rotation) is reopened from scratch.
+//! - **Filter**: a search can also keep only lines of chosen severities
+//!   ([`level`]), read from the level word near the start of the line.
+//! - **Time**: [`LogFile::seek_time`] binary-searches the line index for an
+//!   ISO-8601 timestamp, assuming (like every log) that time only goes up.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -250,34 +254,49 @@ impl LogFile {
     /// both. Returns matching line numbers (ascending, at most `cap`), and
     /// the total count of matching lines.
     pub fn search(&self, query: &str, regex: bool, ignore_case: bool, cap: usize, threads: usize) -> Result<Found, String> {
+        self.filter(&Filter { query, regex, ignore_case, levels: 0 }, cap, threads)
+    }
+
+    /// Lines matching `f.query` (if any) whose severity is one of `f.levels`
+    /// (if any), over the indexed part. Line numbers ascending, at most
+    /// `cap`, plus the true total. Parallel over `threads` chunks:
+    /// O(bytes / threads) with a query (one engine pass per chunk, the level
+    /// read only on matching lines), O(lines / threads) for levels alone.
+    pub fn filter(&self, f: &Filter, cap: usize, threads: usize) -> Result<Found, String> {
         let started = Instant::now();
-        if query.is_empty() {
+        if f.query.is_empty() && f.levels == 0 {
             return Ok(Found::default());
         }
         let data = &self.bytes()[..self.indexed as usize];
-        let pattern = if regex { query.to_string() } else { regex::escape(query) };
-        // A literal search without case folding is memmem: SIMD, sublinear.
-        let literal = (!regex && !ignore_case).then(|| memchr::memmem::Finder::new(query.as_bytes()).into_owned());
-        let re = if literal.is_none() {
-            Some(
-                regex::bytes::RegexBuilder::new(&pattern)
-                    .case_insensitive(ignore_case)
-                    // A plain-text query in ASCII folds ASCII case only: same
-                    // answers on log text (Unicode folding adds only oddities
-                    // like the Kelvin sign for K), and a far smaller automaton
-                    // that keeps the literal prefilter. Regex mode keeps full
-                    // Unicode, where `\w` must match `é`.
-                    .unicode(regex || !query.is_ascii())
-                    .multi_line(true)
-                    .size_limit(32 << 20)
-                    .build()
-                    .map_err(|e| e.to_string())?,
-            )
+        let (literal, re) = if f.query.is_empty() {
+            (None, None)
         } else {
-            None
+            let query = f.query;
+            let pattern = if f.regex { query.to_string() } else { regex::escape(query) };
+            // A literal search without case folding is memmem: SIMD, sublinear.
+            let literal = (!f.regex && !f.ignore_case).then(|| memchr::memmem::Finder::new(query.as_bytes()).into_owned());
+            let re = if literal.is_none() {
+                Some(
+                    regex::bytes::RegexBuilder::new(&pattern)
+                        .case_insensitive(f.ignore_case)
+                        // A plain-text query in ASCII folds ASCII case only: same
+                        // answers on log text (Unicode folding adds only oddities
+                        // like the Kelvin sign for K), and a far smaller automaton
+                        // that keeps the literal prefilter. Regex mode keeps full
+                        // Unicode, where `\w` must match `é`.
+                        .unicode(f.regex || !query.is_ascii())
+                        .multi_line(true)
+                        .size_limit(32 << 20)
+                        .build()
+                        .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
+            (literal, re)
         };
         let chunks = split_at_newlines(data, threads.max(1));
-        // Each worker returns byte offsets of matching lines (up to `cap`)
+        // Each worker returns line numbers of matching lines (up to `cap`)
         // and its exact count; no newline counting over the whole file.
         let mut offsets_at = Vec::with_capacity(chunks.len());
         let mut off = 0usize;
@@ -287,13 +306,20 @@ impl LogFile {
         }
         // First line of each chunk: one anchor lookup each.
         let first_lines: Vec<u64> = offsets_at.iter().map(|&o| self.line_of(o)).collect();
+        let levels = f.levels;
         let per: Vec<(Vec<u64>, u64)> = std::thread::scope(|s| {
             let hs: Vec<_> = chunks
                 .iter()
                 .zip(&first_lines)
                 .map(|(c, &l0)| {
                     let (lit, re) = (literal.as_ref(), re.as_ref());
-                    s.spawn(move || match_lines(c, l0, lit, re, cap))
+                    s.spawn(move || {
+                        if lit.is_none() && re.is_none() {
+                            level_lines(c, l0, levels, cap)
+                        } else {
+                            match_lines(c, l0, lit, re, levels, cap)
+                        }
+                    })
                 })
                 .collect();
             hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
@@ -310,6 +336,64 @@ impl LogFile {
         found.truncated = found.total > found.lines.len() as u64;
         found.ms = started.elapsed().as_secs_f64() * 1000.0;
         Ok(found)
+    }
+
+    /// Line `n` whole (up to `max` bytes, lossy UTF-8, trailing CR removed),
+    /// for a details view: [`LogFile::window`] cuts at [`MAX_LINE`].
+    /// O(STRIDE + line length).
+    pub fn line(&self, n: u64, max: usize) -> Option<String> {
+        let data = self.bytes();
+        let at = self.line_offset(n)?;
+        let end = memchr::memchr(b'\n', &data[at..]).map_or(data.len(), |e| at + e);
+        let mut line = &data[at..end];
+        if line.last() == Some(&b'\r') {
+            line = &line[..line.len() - 1];
+        }
+        Some(String::from_utf8_lossy(&line[..line.len().min(max)]).into_owned())
+    }
+
+    /// The first line stamped at or after `ts` (ISO 8601, any prefix of
+    /// `YYYY-MM-DD HH:MM:SS.fff`; `T` or a space between date and time). Lines
+    /// without a timestamp are skipped. Assumes timestamps never go down, as
+    /// in any appended log; `None` if every stamped line is earlier, or `ts`
+    /// is not a timestamp. A probe looks up to `PROBE` lines ahead for a stamp,
+    /// so a longer unstamped run (a huge stack trace) can end the search
+    /// early. O(log lines × (STRIDE + PROBE)) on an indexed file.
+    pub fn seek_time(&self, ts: &str) -> Option<u64> {
+        const PROBE: u64 = 4096;
+        let want = normalize_ts(ts.trim().as_bytes())?;
+        // The stamp of the first stamped line at or after `n`, within PROBE.
+        let stamp_from = |n: u64| -> Option<(u64, [u8; 23], usize)> {
+            let data = self.bytes();
+            let mut at = self.line_offset(n)?;
+            for k in 0..PROBE {
+                let end = memchr::memchr(b'\n', &data[at..]).map_or(data.len(), |e| at + e);
+                if let Some((t, len)) = timestamp(&data[at..end]) {
+                    return Some((n + k, t, len));
+                }
+                if end >= data.len() {
+                    return None;
+                }
+                at = end + 1;
+            }
+            None
+        };
+        let earlier = |t: &[u8; 23], len: usize| t[..len.min(want.1)] < want.0[..len.min(want.1)];
+        let (mut lo, mut hi) = (0u64, self.lines);
+        // Invariant: every stamped line before `lo` is earlier than `ts`; the
+        // answer, if any, is the first stamped line at or after `lo` that is
+        // not earlier, and it lies before `hi` or nowhere.
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match stamp_from(mid) {
+                Some((line, t, len)) if earlier(&t, len) => lo = line + 1,
+                _ => hi = mid,
+            }
+        }
+        match stamp_from(lo) {
+            Some((line, t, len)) if !earlier(&t, len) => Some(line),
+            _ => None,
+        }
     }
 
     /// Follow the file: index growth, or reopen if it shrank or was replaced
@@ -340,6 +424,131 @@ impl LogFile {
         self.remap()?;
         Ok(true)
     }
+}
+
+/// Severities for [`Filter::levels`], as bits. A line's severity is the first
+/// level word in its first [`LEVEL_SPAN`] bytes.
+pub mod level {
+    pub const ERROR: u8 = 1; // ERROR, ERR, FATAL, CRIT, CRITICAL, PANIC, EMERG, ALERT
+    pub const WARN: u8 = 2; // WARN, WARNING
+    pub const INFO: u8 = 4; // INFO, NOTICE
+    pub const DEBUG: u8 = 8; // DEBUG, TRACE
+}
+
+/// Bytes at the start of a line searched for a level word: past a timestamp,
+/// a host and a process name, short of the message.
+pub const LEVEL_SPAN: usize = 64;
+
+/// What [`LogFile::filter`] keeps. An empty query means "any line"; zero
+/// `levels` means "any severity".
+pub struct Filter<'a> {
+    pub query: &'a str,
+    pub regex: bool,
+    pub ignore_case: bool,
+    pub levels: u8,
+}
+
+/// The severity bit of a line, or 0. Words are runs of ASCII letters;
+/// case-insensitive. ANSI CSI sequences count as breaks, or `ESC[31mERROR`
+/// reads as the word `mERROR`; they do not count toward the span either, so
+/// a coloured prefix finds the same word as a plain one. O(LEVEL_SPAN + escape
+/// bytes), no allocation.
+pub fn level_of(line: &[u8]) -> u8 {
+    // The span measured in visible bytes: extend it by the escapes inside.
+    let mut visible = 0;
+    let mut end = 0;
+    while end < line.len() && visible < LEVEL_SPAN {
+        if line[end] == 0x1b {
+            end = skip_csi(line, end);
+        } else {
+            visible += 1;
+            end += 1;
+        }
+    }
+    let head = &line[..end];
+    let mut i = 0;
+    while i < head.len() {
+        if head[i] == 0x1b {
+            i = skip_csi(head, i);
+            continue;
+        }
+        if !head[i].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < head.len() && head[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        // A word cut by the span might be longer than it looks; skip it.
+        if i == head.len() && line.len() > head.len() && line[i].is_ascii_alphabetic() {
+            break;
+        }
+        let w = &head[start..i];
+        if w.len() < 3 || w.len() > 8 {
+            continue;
+        }
+        let mut up = [0u8; 8];
+        for (d, s) in up.iter_mut().zip(w) {
+            *d = s.to_ascii_uppercase();
+        }
+        let bit = match &up[..w.len()] {
+            b"ERROR" | b"ERR" | b"FATAL" | b"CRIT" | b"CRITICAL" | b"PANIC" | b"EMERG" | b"ALERT" => level::ERROR,
+            b"WARN" | b"WARNING" => level::WARN,
+            b"INFO" | b"NOTICE" => level::INFO,
+            b"DEBUG" | b"TRACE" => level::DEBUG,
+            _ => 0,
+        };
+        if bit != 0 {
+            return bit;
+        }
+    }
+    0
+}
+
+/// Index just past an escape sequence starting at `i` (which holds ESC):
+/// `ESC [ params intermediates final` for CSI, else ESC and one byte.
+fn skip_csi(b: &[u8], i: usize) -> usize {
+    let mut j = i + 1;
+    if b.get(j) != Some(&b'[') {
+        return (j + 1).min(b.len());
+    }
+    j += 1;
+    while j < b.len() && (0x20..0x40).contains(&b[j]) {
+        j += 1;
+    }
+    (j + 1).min(b.len())
+}
+
+/// An ISO-8601-ish stamp normalised to `YYYY-MM-DD HH:MM:SS.fff` and how
+/// many of those 23 bytes are present. `T` becomes a space so both
+/// separators compare equal. `None` unless it starts with a full date.
+fn normalize_ts(b: &[u8]) -> Option<([u8; 23], usize)> {
+    // Shape of each position: d = digit, or the literal byte.
+    const SHAPE: &[u8; 23] = b"dddd-dd-dd dd:dd:dd.ddd";
+    let mut out = [0u8; 23];
+    let mut n = 0;
+    for (k, &want) in SHAPE.iter().enumerate() {
+        let Some(&c) = b.get(k) else { break };
+        let c = if k == 10 && c == b'T' { b' ' } else { c };
+        let ok = if want == b'd' { c.is_ascii_digit() } else { c == want };
+        if !ok {
+            break;
+        }
+        out[k] = c;
+        n = k + 1;
+    }
+    (n >= 10).then_some((out, n))
+}
+
+/// The timestamp in a line's first 40 bytes: the first position that starts
+/// a full date (so `[2026-12-01 ...`, syslog-free prefixes and `ts=` work).
+fn timestamp(line: &[u8]) -> Option<([u8; 23], usize)> {
+    let head = &line[..line.len().min(40)];
+    (0..head.len().saturating_sub(9)).find_map(|i| {
+        let ok = head[i].is_ascii_digit() && (i == 0 || !head[i - 1].is_ascii_digit());
+        if ok { normalize_ts(&line[i..]) } else { None }
+    })
 }
 
 #[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
@@ -404,6 +613,7 @@ fn match_lines(
     l0: u64,
     lit: Option<&memchr::memmem::Finder<'static>>,
     re: Option<&regex::bytes::Regex>,
+    levels: u8,
     cap: usize,
 ) -> (Vec<u64>, u64) {
     let mut offs = Vec::new();
@@ -417,13 +627,23 @@ fn match_lines(
         if at < *line_end {
             return;
         }
+        let end = memchr::memchr(b'\n', &c[at..]).map_or(c.len(), |n| at + n + 1);
+        // Severity: read the start of this line only when asked, so a plain
+        // search pays nothing for the feature.
+        if levels != 0 {
+            let start = memchr::memrchr(b'\n', &c[..at]).map_or(0, |n| n + 1);
+            if level_of(&c[start..end]) & levels == 0 {
+                *line_end = end;
+                return;
+            }
+        }
         *total += 1;
         if offs.len() < cap {
             line += count_newlines(&c[scanned..at]);
             scanned = at;
             offs.push(line);
         }
-        *line_end = memchr::memchr(b'\n', &c[at..]).map_or(c.len(), |n| at + n + 1);
+        *line_end = end;
     };
     match (lit, re) {
         // memmem can jump straight to the next line.
@@ -447,6 +667,25 @@ fn match_lines(
         _ => {}
     }
     (offs, total)
+}
+
+/// Lines in `c` (first numbered `l0`) whose severity is in `levels`: line
+/// numbers up to `cap`, and the true count. O(lines × LEVEL_SPAN).
+fn level_lines(c: &[u8], l0: u64, levels: u8, cap: usize) -> (Vec<u64>, u64) {
+    let (mut out, mut total) = (Vec::new(), 0u64);
+    let (mut at, mut line) = (0usize, l0);
+    while at < c.len() {
+        let end = memchr::memchr(b'\n', &c[at..]).map_or(c.len(), |n| at + n);
+        if level_of(&c[at..end]) & levels != 0 {
+            total += 1;
+            if out.len() < cap {
+                out.push(line);
+            }
+        }
+        line += 1;
+        at = end + 1;
+    }
+    (out, total)
 }
 
 /// Newlines in `b`. A plain byte compare the compiler vectorises: several
@@ -584,6 +823,91 @@ mod tests {
         assert!(!log.apply_index(old), "a plan from another opening");
         log.index(1);
         assert_eq!(log.window(0, 5), vec!["rotated"]);
+    }
+
+    #[test]
+    fn level_words_are_found_near_the_start_only() {
+        assert_eq!(level_of(b"2026-12-01T10:00:00Z ERROR disk full"), level::ERROR);
+        assert_eq!(level_of(b"Dec  1 10:00:00 host app[12]: warning: low"), level::WARN);
+        assert_eq!(level_of(b"[info] started"), level::INFO);
+        assert_eq!(level_of(b"level=debug msg=x"), level::DEBUG);
+        assert_eq!(level_of(b"E0001 TRACE x"), level::DEBUG);
+        // Coloured: the escape is a break, not part of the word.
+        assert_eq!(level_of(b"2026-12-01 \x1b[31mERROR\x1b[0m refused"), level::ERROR);
+        assert_eq!(level_of(b"\x1b[1;33mwarn\x1b[m x"), level::WARN);
+        // Escapes do not use up the span: a long coloured prefix still works.
+        let prefix = "\x1b[38;2;10;20;30mx\x1b[0m ".repeat(10);
+        assert_eq!(level_of(format!("{prefix}INFO y").as_bytes()), level::INFO);
+        // Not a level word: part of a longer word, or past LEVEL_SPAN.
+        assert_eq!(level_of(b"errors=0 information superinfo"), 0);
+        let late = format!("{} ERROR", "x ".repeat(40));
+        assert_eq!(level_of(late.as_bytes()), 0);
+    }
+
+    #[test]
+    fn filter_combines_a_query_with_levels() {
+        let body: String = (0..3000)
+            .map(|i| match i % 3 {
+                0 => format!("{i} ERROR disk {}\n", if i % 2 == 0 { "full" } else { "ok" }),
+                1 => format!("{i} WARN disk full\n"),
+                _ => format!("{i} INFO all good\n"),
+            })
+            .collect();
+        let p = temp("filter", body.as_bytes());
+        let mut log = LogFile::open(&p).unwrap();
+        log.index(4);
+        let f = |query: &str, levels: u8| log.filter(&Filter { query, regex: false, ignore_case: false, levels }, 100_000, 4).unwrap();
+        assert_eq!(f("", level::ERROR).total, 1000, "levels alone");
+        assert_eq!(f("", level::ERROR | level::WARN).total, 2000);
+        assert_eq!(f("disk full", 0).total, 500 + 1000, "query alone");
+        let both = f("disk full", level::ERROR);
+        assert_eq!(both.total, 500, "query and level");
+        assert!(both.lines.iter().all(|&l| l % 6 == 0));
+        assert_eq!(f("", 0), Found::default());
+        // The cap holds and the total stays true.
+        let capped = log.filter(&Filter { query: "", regex: false, ignore_case: false, levels: level::INFO }, 10, 4).unwrap();
+        assert_eq!((capped.lines.len(), capped.total, capped.truncated), (10, 1000, true));
+    }
+
+    #[test]
+    fn a_whole_line_is_returned_past_the_window_cut() {
+        let long = "y".repeat(MAX_LINE + 500);
+        let p = temp("long", format!("a\n{long}\r\nb\n").as_bytes());
+        let mut log = LogFile::open(&p).unwrap();
+        log.index(1);
+        assert_eq!(log.window(1, 1)[0].len(), MAX_LINE);
+        assert_eq!(log.line(1, 1 << 20).unwrap(), long);
+        assert_eq!(log.line(1, 10).unwrap(), "y".repeat(10));
+        assert_eq!(log.line(3, 10), None);
+    }
+
+    #[test]
+    fn seek_time_finds_the_first_line_at_or_after_a_timestamp() {
+        let mut body = String::new();
+        for i in 0..5000u32 {
+            let (m, s) = (i / 60, i % 60);
+            body.push_str(&format!("2026-12-01T10:{m:02}:{s:02}.000Z INFO line {i}\n"));
+            if i % 7 == 0 {
+                body.push_str("    at a stack frame without a stamp\n");
+            }
+        }
+        let p = temp("time", body.as_bytes());
+        let mut log = LogFile::open(&p).unwrap();
+        log.index(4);
+        let text = |n: u64| log.window(n, 1)[0].clone();
+        let at = log.seek_time("2026-12-01 10:30:15").unwrap();
+        assert!(text(at).ends_with("line 1815"), "{}", text(at));
+        // Minute precision, and the T separator.
+        assert!(text(log.seek_time("2026-12-01T10:05").unwrap()).ends_with("line 300"));
+        // Before everything: the first line. After everything: none.
+        assert_eq!(log.seek_time("2020-01-01"), Some(0));
+        assert_eq!(log.seek_time("2027-01-01"), None);
+        assert_eq!(log.seek_time("yesterday"), None);
+        // Stamps after a prefix (`[...]`, `ts=`) are found too.
+        let p2 = temp("time2", b"[2026-12-01 09:00:00] a\nts=2026-12-01 10:00:00 b\n");
+        let mut l2 = LogFile::open(&p2).unwrap();
+        l2.index(1);
+        assert_eq!(l2.seek_time("2026-12-01 09:30"), Some(1));
     }
 
     #[test]

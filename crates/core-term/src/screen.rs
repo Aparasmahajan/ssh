@@ -13,7 +13,7 @@ use crate::grid::{Cursor, Grid, BLANK, WIDE_SPACER};
 use crate::params::Params;
 use crate::parser::Perform;
 use crate::scrollback::{Row, Scrollback};
-use crate::style::{color, flags, Style, StyleId, StyleTable, DEFAULT_STYLE};
+use crate::style::{Style, StyleId, StyleTable, DEFAULT_STYLE};
 use crate::width::char_width;
 
 pub struct Screen {
@@ -264,72 +264,11 @@ impl Screen {
         }
     }
 
-    /// SGR — Select Graphic Rendition.
+    /// SGR — Select Graphic Rendition. The rules live in
+    /// [`crate::style::apply_sgr`], shared with the log viewer.
     fn sgr(&mut self, params: &Params) {
-        if params.is_empty() {
-            self.set_pen(Style::default());
-            return;
-        }
-        let mut pen = self.pen;
-        let mut i = 0;
-        while i < params.len() {
-            match params.raw(i) {
-                0 => pen = Style::default(),
-                1 => pen.flags |= flags::BOLD,
-                2 => pen.flags |= flags::DIM,
-                3 => pen.flags |= flags::ITALIC,
-                4 => pen.flags |= flags::UNDERLINE,
-                5 => pen.flags |= flags::BLINK,
-                7 => pen.flags |= flags::REVERSE,
-                8 => pen.flags |= flags::HIDDEN,
-                9 => pen.flags |= flags::STRIKE,
-                22 => pen.flags &= !(flags::BOLD | flags::DIM),
-                23 => pen.flags &= !flags::ITALIC,
-                24 => pen.flags &= !flags::UNDERLINE,
-                25 => pen.flags &= !flags::BLINK,
-                27 => pen.flags &= !flags::REVERSE,
-                28 => pen.flags &= !flags::HIDDEN,
-                29 => pen.flags &= !flags::STRIKE,
-                n @ 30..=37 => pen.fg = color::indexed((n - 30) as u8),
-                38 => {
-                    if let Some((c, used)) = extended_color(params, i) {
-                        pen.fg = c;
-                        i += used;
-                    }
-                }
-                39 => pen.fg = color::DEFAULT_FG,
-                n @ 40..=47 => pen.bg = color::indexed((n - 40) as u8),
-                48 => {
-                    if let Some((c, used)) = extended_color(params, i) {
-                        pen.bg = c;
-                        i += used;
-                    }
-                }
-                49 => pen.bg = color::DEFAULT_BG,
-                n @ 90..=97 => pen.fg = color::indexed((n - 90 + 8) as u8),
-                n @ 100..=107 => pen.bg = color::indexed((n - 100 + 8) as u8),
-                _ => {}
-            }
-            i += 1;
-        }
+        let pen = crate::style::apply_sgr(self.pen, params);
         self.set_pen(pen);
-    }
-}
-
-/// `38;5;N` (indexed) and `38;2;R;G;B` (truecolour). Returns the colour and how
-/// many extra parameters were consumed.
-fn extended_color(params: &Params, i: usize) -> Option<(u32, usize)> {
-    match params.raw(i + 1) {
-        5 => Some((color::indexed(params.raw(i + 2) as u8), 2)),
-        2 => Some((
-            color::rgb(
-                params.raw(i + 2) as u8,
-                params.raw(i + 3) as u8,
-                params.raw(i + 4) as u8,
-            ),
-            4,
-        )),
-        _ => None,
     }
 }
 
@@ -542,6 +481,7 @@ impl Perform for Screen {
 mod tests {
     use super::*;
     use crate::parser::Parser;
+    use crate::style::{color, flags};
 
     fn feed(screen: &mut Screen, input: &[u8]) {
         let mut p = Parser::new();

@@ -72,6 +72,10 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         log_poll,
         log_lines,
         log_search,
+        log_line,
+        log_filter,
+        log_position,
+        log_seek_time,
         log_close,
         db_cancel,
         db_window,
@@ -424,8 +428,28 @@ async fn log_poll(id: u32, path: String, follow: bool) -> Result<logs::Status, S
 }
 
 #[tauri::command]
-async fn log_lines(id: u32, from: u64, count: usize) -> Result<Vec<String>, String> {
+async fn log_lines(id: u32, from: u64, count: usize) -> Result<Vec<logs::Line>, String> {
     blocking(move || logs::lines(id, from, count)).await
+}
+
+#[tauri::command]
+async fn log_line(id: u32, n: u64) -> Result<Option<logs::Line>, String> {
+    blocking(move || logs::line(id, n)).await
+}
+
+#[tauri::command]
+async fn log_filter(id: u32, query: String, regex: bool, ignore_case: bool, levels: u8) -> Result<logs::ViewStatus, String> {
+    blocking(move || logs::filter(id, query, regex, ignore_case, levels)).await
+}
+
+#[tauri::command]
+async fn log_position(id: u32, n: u64) -> Result<u64, String> {
+    blocking(move || logs::position(id, n)).await
+}
+
+#[tauri::command]
+async fn log_seek_time(id: u32, ts: String) -> Result<Option<u64>, String> {
+    blocking(move || logs::seek_time(id, ts)).await
 }
 
 #[tauri::command]

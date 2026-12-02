@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 
+use crate::params::Params;
+
 /// Bit flags for a cell's rendition. `u16` so `Style` stays 10 bytes and hashes
 /// as three machine words.
 pub mod flags {
@@ -132,6 +134,76 @@ impl StyleTable {
 
     pub fn is_empty(&self) -> bool {
         false // slot 0 always exists
+    }
+}
+
+/// SGR (Select Graphic Rendition): `pen` after `ESC [ params m`. The one
+/// implementation, used by the terminal screen and by the log viewer's ANSI
+/// colouring (CLAUDE.md §9: "one implementation, not two"). An empty list is
+/// a reset. O(params).
+pub fn apply_sgr(pen: Style, params: &Params) -> Style {
+    if params.is_empty() {
+        return Style::default();
+    }
+    let mut pen = pen;
+    let mut i = 0;
+    while i < params.len() {
+        match params.raw(i) {
+            0 => pen = Style::default(),
+            1 => pen.flags |= flags::BOLD,
+            2 => pen.flags |= flags::DIM,
+            3 => pen.flags |= flags::ITALIC,
+            4 => pen.flags |= flags::UNDERLINE,
+            5 => pen.flags |= flags::BLINK,
+            7 => pen.flags |= flags::REVERSE,
+            8 => pen.flags |= flags::HIDDEN,
+            9 => pen.flags |= flags::STRIKE,
+            22 => pen.flags &= !(flags::BOLD | flags::DIM),
+            23 => pen.flags &= !flags::ITALIC,
+            24 => pen.flags &= !flags::UNDERLINE,
+            25 => pen.flags &= !flags::BLINK,
+            27 => pen.flags &= !flags::REVERSE,
+            28 => pen.flags &= !flags::HIDDEN,
+            29 => pen.flags &= !flags::STRIKE,
+            n @ 30..=37 => pen.fg = color::indexed((n - 30) as u8),
+            38 => {
+                if let Some((c, used)) = extended_color(params, i) {
+                    pen.fg = c;
+                    i += used;
+                }
+            }
+            39 => pen.fg = color::DEFAULT_FG,
+            n @ 40..=47 => pen.bg = color::indexed((n - 40) as u8),
+            48 => {
+                if let Some((c, used)) = extended_color(params, i) {
+                    pen.bg = c;
+                    i += used;
+                }
+            }
+            49 => pen.bg = color::DEFAULT_BG,
+            n @ 90..=97 => pen.fg = color::indexed((n - 90 + 8) as u8),
+            n @ 100..=107 => pen.bg = color::indexed((n - 100 + 8) as u8),
+            _ => {}
+        }
+        i += 1;
+    }
+    pen
+}
+
+/// `38;5;N` (indexed) and `38;2;R;G;B` (truecolour). Returns the colour and how
+/// many extra parameters were consumed.
+fn extended_color(params: &Params, i: usize) -> Option<(u32, usize)> {
+    match params.raw(i + 1) {
+        5 => Some((color::indexed(params.raw(i + 2) as u8), 2)),
+        2 => Some((
+            color::rgb(
+                params.raw(i + 2) as u8,
+                params.raw(i + 3) as u8,
+                params.raw(i + 4) as u8,
+            ),
+            4,
+        )),
+        _ => None,
     }
 }
 

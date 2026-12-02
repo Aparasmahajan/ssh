@@ -2,23 +2,52 @@
 //! `opspilot-core-log`; this keeps the open files and runs everything on the
 //! blocking pool: reading through a memory map can fault pages in from disk,
 //! which must never happen on the UI thread (§13.1).
+//!
+//! Lines go to the page as plain text plus colour spans: ANSI escapes are
+//! interpreted here by the terminal's own parser and SGR rules
+//! (`core_term::Parser`, `style::apply_sgr`), so there is one implementation
+//! of colour, not a second one in the page (§9).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use opspilot_core_log::{Found, LogFile};
+use opspilot_core_log::{Filter, Found, LogFile};
+use opspilot_core_term::style::{color, flags, Style};
+use opspilot_core_term::{Params, Parser, Perform};
 use serde::Serialize;
 
 type Shared = Arc<RwLock<LogFile>>;
 
-fn open_logs() -> &'static Mutex<HashMap<u32, Shared>> {
-    static LOGS: OnceLock<Mutex<HashMap<u32, Shared>>> = OnceLock::new();
+/// An open log and the filtered view over it, if any: the line numbers the
+/// page is showing, in order. Kept here so a filter of millions of lines
+/// never crosses IPC; the page asks for windows of it.
+struct Open {
+    log: Shared,
+    view: Mutex<Option<Arc<Vec<u64>>>>,
+}
+
+/// Rows a filtered view holds at most: 16 MiB of line numbers. Past it the
+/// view says it is truncated rather than growing without bound (§13.1 rule 7).
+const VIEW_CAP: usize = 2_000_000;
+/// Bytes of one line for the details view (the list cuts at `MAX_LINE`).
+const DETAIL_MAX: usize = 1 << 20;
+
+fn open_logs() -> &'static Mutex<HashMap<u32, Arc<Open>>> {
+    static LOGS: OnceLock<Mutex<HashMap<u32, Arc<Open>>>> = OnceLock::new();
     LOGS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn get(id: u32) -> Result<Shared, String> {
+fn entry(id: u32) -> Result<Arc<Open>, String> {
     open_logs().lock().map_err(|_| "log registry poisoned")?.get(&id).cloned().ok_or_else(|| format!("no open log {id}"))
+}
+
+fn get(id: u32) -> Result<Shared, String> {
+    Ok(Arc::clone(&entry(id)?.log))
+}
+
+fn view_of(open: &Open) -> Result<Option<Arc<Vec<u64>>>, String> {
+    Ok(open.view.lock().map_err(|_| "log view poisoned")?.clone())
 }
 
 fn threads() -> usize {
@@ -70,7 +99,8 @@ pub fn open(path: &str) -> Result<Status, String> {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let st = status(id, &resolved, &log);
     let shared = Arc::new(RwLock::new(log));
-    open_logs().lock().map_err(|_| "log registry poisoned")?.insert(id, Arc::clone(&shared));
+    let open = Arc::new(Open { log: Arc::clone(&shared), view: Mutex::new(None) });
+    open_logs().lock().map_err(|_| "log registry poisoned")?.insert(id, open);
     std::thread::Builder::new()
         .name("opspilot-log-index".into())
         .spawn(move || index_unlocked(&shared))
@@ -97,10 +127,201 @@ pub fn poll(id: u32, path: String, follow: bool) -> Result<Status, String> {
     Ok(status(id, &path, &l))
 }
 
-pub fn lines(id: u32, from: u64, count: usize) -> Result<Vec<String>, String> {
+/// One line for the page: its number, its text with escapes removed, and
+/// colour spans over that text (empty for a line with no escapes, which is
+/// almost every line, so the common case costs one `memchr`).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Line {
+    pub n: u64,
+    pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<Span>,
+}
+
+/// A styled run of `text`, in UTF-16 code units so the page can slice its
+/// strings directly. Colours are CSS, resolved with the terminal's palette.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Span {
+    pub s: u32,
+    pub e: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
+    /// `core_term::style::flags` bits: bold, dim, italic, underline, strike.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub f: u16,
+}
+
+fn is_zero(f: &u16) -> bool {
+    *f == 0
+}
+
+/// Collects printed text and SGR state from the terminal parser. Every other
+/// control (cursor motion, OSC, ...) means nothing in a log line and is
+/// dropped. State starts fresh per line: a colour left open by the previous
+/// line is not carried, as the previous line may not have been read.
+struct Styler {
+    text: String,
+    units: u32,
+    pen: Style,
+    run: (u32, Style),
+    spans: Vec<Span>,
+}
+
+impl Styler {
+    fn switch(&mut self) {
+        if self.pen == self.run.1 {
+            return;
+        }
+        self.close();
+        self.run = (self.units, self.pen);
+    }
+
+    fn close(&mut self) {
+        let (s, st) = self.run;
+        if self.units > s && st != Style::default() {
+            self.spans.push(span(s, self.units, st));
+        }
+    }
+}
+
+fn span(s: u32, e: u32, st: Style) -> Span {
+    let (mut fg, mut bg) = (st.fg, st.bg);
+    let reverse = st.flags & flags::REVERSE != 0;
+    if reverse {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    // Default colours stay unset so the page's own text colour applies,
+    // except under reverse video, where "default" must become concrete.
+    let css = |c: u32, is_bg: bool| -> Option<String> {
+        if c & color::TAG_DEFAULT != 0 && !reverse {
+            None
+        } else {
+            Some(crate::session::css_color(c, is_bg))
+        }
+    };
+    let keep = flags::BOLD | flags::DIM | flags::ITALIC | flags::UNDERLINE | flags::STRIKE;
+    // `is_bg` names the plane a colour came FROM: after a swap, the
+    // foreground is the old background, and a default resolves as such.
+    Span { s, e, fg: css(fg, reverse), bg: css(bg, !reverse), f: st.flags & keep }
+}
+
+impl Perform for Styler {
+    fn print(&mut self, c: char) {
+        self.switch();
+        self.text.push(c);
+        self.units += c.len_utf16() as u32;
+    }
+
+    fn print_ascii(&mut self, bytes: &[u8]) {
+        self.switch();
+        // The parser's bulk path hands over printable ASCII only.
+        self.text.extend(bytes.iter().map(|&b| b as char));
+        self.units += bytes.len() as u32;
+    }
+
+    fn execute(&mut self, byte: u8) {
+        if byte == b'\t' {
+            self.print('\t');
+        }
+    }
+
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: u8) {
+        if !ignore && action == b'm' && intermediates.is_empty() {
+            self.pen = opspilot_core_term::style::apply_sgr(self.pen, params);
+        }
+    }
+
+    fn esc_dispatch(&mut self, _: &[u8], _: bool, _: u8) {}
+    fn osc_dispatch(&mut self, _: &[&[u8]], _: bool) {}
+}
+
+/// Text and spans for one raw line. O(line length).
+fn style_line(n: u64, raw: String) -> Line {
+    if !raw.as_bytes().contains(&0x1b) {
+        return Line { n, text: raw, spans: Vec::new() };
+    }
+    let mut st = Styler { text: String::with_capacity(raw.len()), units: 0, pen: Style::default(), run: (0, Style::default()), spans: Vec::new() };
+    Parser::new().advance(&mut st, raw.as_bytes());
+    st.close();
+    Line { n, text: st.text, spans: st.spans }
+}
+
+/// `count` rows from row `from` of what the page shows: the file itself, or
+/// the filtered view. O(count × STRIDE).
+pub fn lines(id: u32, from: u64, count: usize) -> Result<Vec<Line>, String> {
+    let open = entry(id)?;
+    let count = count.min(1000);
+    let view = view_of(&open)?;
+    let l = open.log.read().map_err(|_| "log poisoned")?;
+    Ok(match view {
+        None => l.window(from, count).into_iter().zip(from..).map(|(raw, n)| style_line(n, raw)).collect(),
+        Some(v) => v
+            .iter()
+            .skip(usize::try_from(from).unwrap_or(usize::MAX))
+            .take(count)
+            .filter_map(|&n| l.window(n, 1).pop().map(|raw| style_line(n, raw)))
+            .collect(),
+    })
+}
+
+/// Line `n` whole (to 1 MiB), for the details view.
+pub fn line(id: u32, n: u64) -> Result<Option<Line>, String> {
     let shared = get(id)?;
     let l = shared.read().map_err(|_| "log poisoned")?;
-    Ok(l.window(from, count.min(1000)))
+    Ok(l.line(n, DETAIL_MAX).map(|raw| style_line(n, raw)))
+}
+
+#[derive(Serialize)]
+pub struct ViewStatus {
+    /// Rows in the view (the whole file when unfiltered).
+    pub rows: u64,
+    /// Matching lines in the file; more than `rows` when truncated.
+    pub total: u64,
+    pub filtered: bool,
+    pub truncated: bool,
+    pub ms: f64,
+}
+
+/// Show only lines matching `query` (if not empty) with a severity in
+/// `levels` (if not zero); both empty shows the whole file again.
+pub fn filter(id: u32, query: String, regex: bool, ignore_case: bool, levels: u8) -> Result<ViewStatus, String> {
+    let open = entry(id)?;
+    let found = {
+        let l = open.log.read().map_err(|_| "log poisoned")?;
+        if !l.is_indexed() {
+            return Err("still indexing, filter in a moment".into());
+        }
+        if query.is_empty() && levels == 0 {
+            *open.view.lock().map_err(|_| "log view poisoned")? = None;
+            return Ok(ViewStatus { rows: l.lines(), total: l.lines(), filtered: false, truncated: false, ms: 0.0 });
+        }
+        l.filter(&Filter { query: &query, regex, ignore_case, levels }, VIEW_CAP, threads())?
+    };
+    let st = ViewStatus { rows: found.lines.len() as u64, total: found.total, filtered: true, truncated: found.truncated, ms: found.ms };
+    *open.view.lock().map_err(|_| "log view poisoned")? = Some(Arc::new(found.lines));
+    Ok(st)
+}
+
+/// The row of the view at which line `n` is, or the next line after it that
+/// is in the view. Unfiltered, the row is the line. O(log rows).
+pub fn position(id: u32, n: u64) -> Result<u64, String> {
+    let open = entry(id)?;
+    Ok(match view_of(&open)? {
+        None => n,
+        Some(v) => v.partition_point(|&x| x < n) as u64,
+    })
+}
+
+/// The first line stamped at or after `ts` (ISO 8601), if any.
+pub fn seek_time(id: u32, ts: String) -> Result<Option<u64>, String> {
+    let shared = get(id)?;
+    let l = shared.read().map_err(|_| "log poisoned")?;
+    if !l.is_indexed() {
+        return Err("still indexing, try again in a moment".into());
+    }
+    Ok(l.seek_time(&ts))
 }
 
 pub fn search(id: u32, query: String, regex: bool, ignore_case: bool) -> Result<Found, String> {
@@ -130,6 +351,59 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn ansi_colour_becomes_spans_over_clean_text() {
+        let plain = style_line(3, "no escapes here".into());
+        assert_eq!((plain.n, plain.text.as_str(), plain.spans.len()), (3, "no escapes here", 0));
+
+        let l = style_line(0, "\x1b[31mred\x1b[0m ok \x1b[1;38;2;1;2;3mbold\x1b[m".into());
+        assert_eq!(l.text, "red ok bold");
+        assert_eq!(l.spans.len(), 2);
+        assert_eq!((l.spans[0].s, l.spans[0].e, l.spans[0].fg.as_deref()), (0, 3, Some("#E5484D")));
+        assert_eq!((l.spans[1].s, l.spans[1].e, l.spans[1].fg.as_deref()), (7, 11, Some("#010203")));
+        assert_eq!(l.spans[1].f & flags::BOLD, flags::BOLD);
+
+        // Offsets are UTF-16 units: `日本` is two units, `😀` is two.
+        let w = style_line(0, "日本😀\x1b[32mx\x1b[0m".into());
+        assert_eq!(w.text, "日本😀x");
+        assert_eq!((w.spans[0].s, w.spans[0].e), (4, 5));
+
+        // Reverse video swaps, and makes default colours concrete.
+        let r = style_line(0, "\x1b[7mrev".into());
+        assert_eq!((r.spans[0].fg.as_deref(), r.spans[0].bg.as_deref()), (Some(crate::session::DEFAULT_BG_CSS), Some(crate::session::DEFAULT_FG_CSS)));
+
+        // Non-SGR controls are dropped, tabs kept, colour does not leak in.
+        let c = style_line(0, "a\x1b[2Kb\x1b]0;title\x07\tc".into());
+        assert_eq!((c.text.as_str(), c.spans.len()), ("ab\tc", 0));
+    }
+
+    #[test]
+    fn a_filtered_view_pages_by_row_and_maps_lines_to_rows() {
+        let p = std::env::temp_dir().join(format!("opspilot-logs-view-{}.log", std::process::id()));
+        let body: String = (0..100).map(|i| if i % 10 == 0 { format!("{i} ERROR \x1b[31mbad\x1b[0m\n") } else { format!("{i} INFO fine\n") }).collect();
+        std::fs::write(&p, body).unwrap();
+        let st = open(p.to_str().unwrap()).unwrap();
+        while !poll(st.id, String::new(), false).unwrap().indexed {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let v = filter(st.id, String::new(), false, false, opspilot_core_log::level::ERROR).unwrap();
+        assert_eq!((v.rows, v.total, v.filtered), (10, 10, true));
+        let rows = lines(st.id, 2, 3).unwrap();
+        assert_eq!(rows.iter().map(|l| l.n).collect::<Vec<_>>(), vec![20, 30, 40]);
+        assert_eq!(rows[0].text, "20 ERROR bad");
+        assert_eq!(rows[0].spans.len(), 1);
+        assert_eq!(position(st.id, 30).unwrap(), 3);
+        assert_eq!(position(st.id, 31).unwrap(), 4, "the next line in the view");
+        // Text and level together; then back to the whole file.
+        assert_eq!(filter(st.id, "9".into(), false, false, opspilot_core_log::level::ERROR).unwrap().rows, 1);
+        let all = filter(st.id, String::new(), false, false, 0).unwrap();
+        assert_eq!((all.rows, all.filtered), (100, false));
+        assert_eq!(lines(st.id, 31, 1).unwrap()[0].n, 31);
+        assert_eq!(position(st.id, 31).unwrap(), 31);
+        close(st.id).unwrap();
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
     #[ignore = "benchmark: writes a 512 MiB file"]
     fn the_first_window_does_not_wait_for_the_index() {
         let p = std::env::temp_dir().join(format!("opspilot-logs-first-{}.log", std::process::id()));
@@ -146,7 +420,7 @@ mod tests {
         }
         let t = Instant::now();
         let st = open(p.to_str().unwrap()).unwrap();
-        let first = lines(st.id, 0, 60).unwrap();
+        let first: Vec<String> = lines(st.id, 0, 60).unwrap().into_iter().map(|l| l.text).collect();
         let paint = t.elapsed();
         let indexed_at_paint = get(st.id).unwrap().read().unwrap().is_indexed();
         assert_eq!(first.len(), 60);

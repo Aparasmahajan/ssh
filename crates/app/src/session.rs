@@ -112,10 +112,10 @@ const ANSI: [&str; 16] = [
     "#3A4252", "#FF6369", "#6EE7DB", "#FFC46B", "#8FA6FF", "#C4B5FD", "#7FE3DA", "#E8ECF2",
 ];
 
-const DEFAULT_FG_CSS: &str = "#E8ECF2"; // --text-hi
-const DEFAULT_BG_CSS: &str = "#14171C"; // --chassis-900
+pub(crate) const DEFAULT_FG_CSS: &str = "#E8ECF2"; // --text-hi
+pub(crate) const DEFAULT_BG_CSS: &str = "#14171C"; // --chassis-900
 
-fn css_color(c: u32, is_bg: bool) -> String {
+pub(crate) fn css_color(c: u32, is_bg: bool) -> String {
     if c & color::TAG_DEFAULT != 0 {
         return if is_bg {
             DEFAULT_BG_CSS
