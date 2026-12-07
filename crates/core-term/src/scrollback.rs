@@ -8,7 +8,7 @@
 //!   · "Variable-length rows: trailing blanks are not stored. A 5-char line in
 //!     an 800-col terminal costs bytes, not 800 cells."
 
-use crate::grid::BLANK;
+use crate::grid::{ends_in_pad, split_line, BLANK, WIDE_SPACER};
 use crate::style::{StyleId, DEFAULT_STYLE};
 
 pub const DEFAULT_CAPACITY: usize = 100_000;
@@ -164,6 +164,86 @@ impl Scrollback {
         (0..self.len).filter_map(move |i| self.get(i))
     }
 
+    /// Take the start of a line that continues onto the screen: the newest run
+    /// of rows that ends in a `wrapped` row, joined into one, oldest first.
+    /// `None` if the newest row ended its line.
+    ///
+    /// The screen's resize joins this to its first row so a line cut by the
+    /// top of the screen re-wraps as one line, and pushes back whatever no
+    /// longer fits. `total` goes down with the rows taken, so the absolute
+    /// number of every row still here is unchanged.
+    ///
+    /// Any reflow in progress starts over: its position counts rows that
+    /// may no longer be here. The caller requests one straight after.
+    ///
+    /// At most `max_rows` rows are taken. A pathological line (`cat` of a file
+    /// with no newline) can fill the whole ring, and a window drag resizes
+    /// per pointer move; past the cap the rest of the line stays in history,
+    /// still marked as continuing, and the lazy reflow joins it there.
+    ///
+    /// Complexity: O(cells in the rows taken).
+    pub fn take_continued_line(&mut self, max_rows: usize) -> Option<(Vec<u32>, Vec<StyleId>)> {
+        if !self.get(self.len.checked_sub(1)?)?.wrapped {
+            return None;
+        }
+        let mut n = 0;
+        while n < self.len.min(max_rows) {
+            let i = self.len - 1 - n;
+            // The run is this row and every wrapped row before it. The row
+            // before the run ended a line, so it stays.
+            if i < self.len - 1 && !self.get(i)?.wrapped {
+                break;
+            }
+            n += 1;
+        }
+        let first = self.len - n;
+        let mut glyph = Vec::new();
+        let mut style = Vec::new();
+        for i in first..self.len {
+            let r = self.get(i)?;
+            let k = if ends_in_pad(&r.glyph) { r.len() - 1 } else { r.len() };
+            glyph.extend_from_slice(&r.glyph[..k]);
+            style.extend_from_slice(&r.style[..k]);
+        }
+        self.truncate_newest(n);
+        self.reflow = None;
+        Some((glyph, style))
+    }
+
+    /// The newest row no longer continues onto the screen: the screen was
+    /// cleared under it. Without this, the next resize would join whatever is
+    /// now at the top of the screen to a line it has nothing to do with.
+    pub fn end_line(&mut self) {
+        if let Some(i) = self.len.checked_sub(1) {
+            let start = if self.len < self.capacity { 0 } else { self.head };
+            let k = (start + i) % self.rows.len();
+            self.rows[k].wrapped = false;
+        }
+    }
+
+    /// Drop the newest `n` rows. O(n) for the ring arithmetic, no moves.
+    fn truncate_newest(&mut self, n: usize) {
+        let n = n.min(self.len);
+        if n == 0 {
+            return;
+        }
+        if self.len < self.capacity || self.rows.len() < self.capacity {
+            // Not wrapped around yet: rows[0..len] in order.
+            self.rows.truncate(self.len - n);
+            self.len -= n;
+            self.head = self.len % self.capacity;
+        } else {
+            // Full ring: the newest row is just before `head`. Rotate so the
+            // oldest is at 0, then truncate. Rare (a resize with full history
+            // and a line cut by the screen edge), and O(capacity) when it runs.
+            self.rows.rotate_left(self.head);
+            self.rows.truncate(self.len - n);
+            self.len -= n;
+            self.head = self.len % self.capacity;
+        }
+        self.total -= n as u64;
+    }
+
     pub fn clear(&mut self) {
         self.rows.clear();
         self.head = 0;
@@ -229,13 +309,21 @@ impl Scrollback {
         let end = (work.next + REFLOW_CHUNK).min(self.len);
         for i in work.next..end {
             let Some(src) = self.get(i) else { break };
+            // A pad cell (a wide glyph moved down whole) is not content.
+            let k = if src.wrapped && ends_in_pad(&src.glyph) { src.len() - 1 } else { src.len() };
             match &mut work.carry {
                 Some(c) => {
-                    c.glyph.extend_from_slice(&src.glyph);
-                    c.style.extend_from_slice(&src.style);
+                    c.glyph.extend_from_slice(&src.glyph[..k]);
+                    c.style.extend_from_slice(&src.style[..k]);
                     c.wrapped = src.wrapped;
                 }
-                None => work.carry = Some(src.clone()),
+                None => {
+                    work.carry = Some(Row {
+                        glyph: src.glyph[..k].to_vec(),
+                        style: src.style[..k].to_vec(),
+                        wrapped: src.wrapped,
+                    })
+                }
             }
             // A logical line ends at the first row that did not wrap.
             if !src.wrapped {
@@ -279,18 +367,27 @@ impl Scrollback {
 /// Split one logical line into rows of `cols`, marking every row but the last as
 /// wrapped. A line that fits produces exactly one row; an empty line produces one
 /// empty row, because a blank line in history is a blank line on screen.
+///
+/// A wide glyph is never split from its spacer: its row ends a cell early and
+/// carries a pad cell instead, as on screen (`grid::split_line`).
 fn split_into(line: &Row, cols: usize, out: &mut Vec<Row>) {
-    let len = line.glyph.len();
-    let chunks = len.div_ceil(cols).max(1);
-    for c in 0..chunks {
-        let lo = c * cols;
-        let hi = ((c + 1) * cols).min(len);
+    let mut ranges = Vec::new();
+    split_line(&line.glyph, line.glyph.len(), cols, &mut ranges);
+    let n = ranges.len();
+    for (c, &(lo, hi)) in ranges.iter().enumerate() {
+        let more = c + 1 < n;
+        let mut glyph = line.glyph[lo..hi].to_vec();
+        let mut style = line.style[lo..hi].to_vec();
+        if more && hi - lo < cols {
+            glyph.push(WIDE_SPACER);
+            style.push(*line.style.get(hi).unwrap_or(&DEFAULT_STYLE));
+        }
         out.push(Row {
-            glyph: line.glyph[lo..hi].to_vec(),
-            style: line.style[lo..hi].to_vec(),
+            glyph,
+            style,
             // The final row inherits the source line's own state: if the screen
             // is still writing to it, it is still a continuation.
-            wrapped: if c + 1 < chunks { true } else { line.wrapped },
+            wrapped: if more { true } else { line.wrapped },
         });
     }
 }
@@ -524,6 +621,76 @@ mod tests {
         assert!(!sb.reflow_pending());
         assert!(!sb.reflow_step());
         assert_eq!(sb.len(), 0);
+    }
+
+    /// The screen takes back the start of a line it continues. With a full
+    /// ring the newest row sits just before `head`, so this is the path where
+    /// ring arithmetic goes wrong if it is going to.
+    #[test]
+    fn taking_the_continued_line_from_a_full_ring() {
+        let mut sb = Scrollback::new(4);
+        for i in 0..5 {
+            sb.push(row(&format!("old {i}")));
+        }
+        sb.push(cont("abc"));
+        sb.push(cont("def"));
+        let total = sb.total_pushed();
+        assert_eq!(sb.len(), 4);
+
+        let (glyph, _) = sb.take_continued_line(100).expect("the line continues");
+        let got: String = glyph.iter().map(|&g| char::from_u32(g).unwrap()).collect();
+        assert_eq!(got, "abcdef");
+        assert_eq!(sb.len(), 2);
+        assert_eq!(sb.total_pushed(), total - 2, "the older rows keep their numbers");
+        let left: Vec<String> = sb.iter().map(text).collect();
+        assert_eq!(left, ["old 3", "old 4"]);
+
+        // And the ring still works as a ring afterwards.
+        for i in 0..6 {
+            sb.push(row(&format!("new {i}")));
+        }
+        let now: Vec<String> = sb.iter().map(text).collect();
+        assert_eq!(now, ["new 2", "new 3", "new 4", "new 5"]);
+    }
+
+    #[test]
+    fn a_finished_line_is_not_taken_and_the_take_is_capped() {
+        let mut sb = Scrollback::new(16);
+        sb.push(cont("ab"));
+        sb.push(row("cd"));
+        assert!(sb.take_continued_line(100).is_none(), "the newest row ended its line");
+
+        for _ in 0..5 {
+            sb.push(cont("xy"));
+        }
+        let (glyph, _) = sb.take_continued_line(3).unwrap();
+        assert_eq!(glyph.len(), 6, "three rows, not five");
+        assert!(sb.get(sb.len() - 1).unwrap().wrapped, "the rest still continues");
+
+        sb.end_line();
+        assert!(!sb.get(sb.len() - 1).unwrap().wrapped);
+        assert!(sb.take_continued_line(100).is_none());
+    }
+
+    /// History reflow keeps a wide glyph with its spacer and does not turn the
+    /// pad cell into a space when it joins rows again.
+    #[test]
+    fn history_reflow_keeps_wide_glyphs_whole() {
+        let wide = '日' as u32;
+        let mut sb = Scrollback::new(16);
+        sb.push(Row {
+            glyph: vec![b'a' as u32, b'b' as u32, wide, WIDE_SPACER, b'c' as u32],
+            style: vec![DEFAULT_STYLE; 5],
+            wrapped: false,
+        });
+        finish_reflow(&mut sb, 3);
+        let rows: Vec<Vec<u32>> = sb.iter().map(|r| r.glyph.clone()).collect();
+        assert_eq!(rows[0], [b'a' as u32, b'b' as u32, WIDE_SPACER], "pad, then 日 moves down");
+        assert_eq!(rows[1], [wide, WIDE_SPACER, b'c' as u32]);
+
+        finish_reflow(&mut sb, 10);
+        assert_eq!(sb.len(), 1);
+        assert_eq!(sb.get(0).unwrap().glyph, [b'a' as u32, b'b' as u32, wide, WIDE_SPACER, b'c' as u32]);
     }
 
     #[test]

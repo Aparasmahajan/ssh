@@ -294,36 +294,55 @@ impl Grid {
         self.mark_all_dirty();
     }
 
-    /// Resize, re-wrapping logical lines to the new width.
-    ///
-    /// §5.6 asks for exactly this: "reflow the visible viewport synchronously
-    /// (bounded, ~50 rows), then reflow scrollback lazily on scroll in 1,000-row
-    /// chunks on a background task." The viewport half is here; scrollback
-    /// reflow is not, and is listed in COMPLETED.md.
-    ///
-    /// Without it, narrowing the window truncated every visible line — the text
-    /// was simply gone, which is what the previous implementation did.
-    ///
-    /// Complexity: O(rows x cols), bounded by the viewport, never by scrollback.
+    /// Resize, re-wrapping logical lines to the new width. Rows that no longer
+    /// fit are discarded; [`Grid::resize_spilling`] returns them instead.
     pub fn resize(&mut self, rows: usize, cols: usize) {
-        if rows == self.rows && cols == self.cols {
-            return;
-        }
-        if cols == self.cols {
-            // Height-only: no re-wrapping needed, just a different window onto
-            // the same lines.
-            self.resize_rows_only(rows);
-            return;
-        }
+        let _ = self.resize_spilling(rows, cols, None);
+    }
 
-        // 1. Gather logical lines: runs of rows joined across `wrapped`.
-        let mut logical: Vec<(Vec<u32>, Vec<StyleId>)> = Vec::new();
+    /// Resize, re-wrapping logical lines to the new width, and return the rows
+    /// that no longer fit at the top, oldest first, at the new width. They are
+    /// the screen's history now, not garbage: narrowing a window must not
+    /// delete the lines it pushes off the top.
+    ///
+    /// `head` is the start of the first line when it began above the screen
+    /// (in scrollback): it is joined to row 0 before re-wrapping, so a line cut
+    /// by the screen edge re-wraps as one line. Its cells come back in the
+    /// returned rows or on screen, never both, never neither.
+    ///
+    /// §5.6: "reflow the visible viewport synchronously (bounded, ~50 rows),
+    /// then reflow scrollback lazily". This is the viewport half; the
+    /// scrollback half is [`crate::scrollback::Scrollback::reflow_step`].
+    ///
+    /// Blank rows below the cursor are dropped before anything spills, so a
+    /// prompt at the top of a mostly empty screen stays where it is when the
+    /// window gets shorter.
+    ///
+    /// Complexity: O(rows x cols + head), bounded by the viewport plus one line.
+    pub fn resize_spilling(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        head: Option<(Vec<u32>, Vec<StyleId>)>,
+    ) -> Vec<Spill> {
+        if rows == self.rows && cols == self.cols && head.is_none() {
+            return Vec::new();
+        }
+        let (rows, cols) = (rows.max(1), cols.max(1));
+
+        // 1. Gather logical lines: runs of rows joined across `wrapped`, with
+        // the padding cell before a wrapped wide glyph left out.
+        struct Line {
+            glyph: Vec<u32>,
+            style: Vec<StyleId>,
+        }
+        let mut logical: Vec<Line> = Vec::new();
         let mut cursor_at: Option<(usize, usize)> = None; // (line index, column in line)
+        let mut head = head;
 
         let mut r = 0;
         while r < self.rows {
-            let mut glyph: Vec<u32> = Vec::new();
-            let mut style: Vec<StyleId> = Vec::new();
+            let (mut glyph, mut style) = head.take().unwrap_or_default();
             let line_index = logical.len();
 
             loop {
@@ -331,9 +350,11 @@ impl Grid {
                 if self.cursor.row == r {
                     cursor_at = Some((line_index, glyph.len() + self.cursor.col));
                 }
-                glyph.extend_from_slice(g);
-                style.extend_from_slice(st);
-                if self.is_wrapped(r) && r + 1 < self.rows {
+                let joins = self.is_wrapped(r) && r + 1 < self.rows;
+                let n = if joins && ends_in_pad(g) { g.len() - 1 } else { g.len() };
+                glyph.extend_from_slice(&g[..n]);
+                style.extend_from_slice(&st[..n]);
+                if joins {
                     r += 1;
                 } else {
                     break;
@@ -348,7 +369,7 @@ impl Grid {
             }
             glyph.truncate(end);
             style.truncate(end);
-            logical.push((glyph, style));
+            logical.push(Line { glyph, style });
             r += 1;
         }
 
@@ -357,55 +378,61 @@ impl Grid {
         // because step 3 keeps the LAST `rows` lines. The cursor's own line is
         // always kept: that is where the next output goes.
         let mut last_useful = cursor_at.map(|(l, _)| l).unwrap_or(0);
-        for (i, (g, _)) in logical.iter().enumerate() {
-            if !g.is_empty() {
+        for (i, l) in logical.iter().enumerate() {
+            if !l.glyph.is_empty() {
                 last_useful = last_useful.max(i);
             }
         }
         logical.truncate(last_useful + 1);
 
         // 2. Re-split at the new width.
-        let mut out: Vec<(Vec<u32>, Vec<StyleId>, bool)> = Vec::new();
+        let mut out: Vec<Spill> = Vec::new();
         let mut new_cursor = Cursor::default();
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
 
-        for (li, (glyph, style)) in logical.iter().enumerate() {
-            let chunks = glyph.len().div_ceil(cols).max(1);
+        for (li, line) in logical.iter().enumerate() {
+            let cursor_col = cursor_at.and_then(|(cl, c)| (cl == li).then_some(c));
+            // The cursor keeps its place in its line even past the trimmed
+            // blanks: after "$ " it sits after the space, not on the "$".
+            let len = line.glyph.len().max(cursor_col.map_or(0, |c| c + 1));
+            split_line(&line.glyph, len, cols, &mut ranges);
             let first_out_row = out.len();
-            for c in 0..chunks {
-                let lo = c * cols;
-                let hi = ((c + 1) * cols).min(glyph.len());
-                let mut g = vec![BLANK; cols];
-                let mut st = vec![DEFAULT_STYLE; cols];
-                if lo < hi {
-                    g[..hi - lo].copy_from_slice(&glyph[lo..hi]);
-                    st[..hi - lo].copy_from_slice(&style[lo..hi]);
+            for (i, &(lo, hi)) in ranges.iter().enumerate() {
+                let more = i + 1 < ranges.len();
+                let mut glyph = vec![BLANK; cols];
+                let mut style = vec![DEFAULT_STYLE; cols];
+                let have = hi.min(line.glyph.len());
+                if lo < have {
+                    glyph[..have - lo].copy_from_slice(&line.glyph[lo..have]);
+                    style[..have - lo].copy_from_slice(&line.style[lo..have]);
                 }
-                out.push((g, st, c + 1 < chunks));
+                if more && hi - lo < cols {
+                    // Ended early so the wide glyph after it moves down whole.
+                    glyph[cols - 1] = WIDE_SPACER;
+                }
+                out.push(Spill { glyph, style, wrapped: more });
             }
-            if let Some((cl, ccol)) = cursor_at {
-                if cl == li {
-                    new_cursor = Cursor {
-                        row: first_out_row + (ccol / cols).min(chunks - 1),
-                        col: ccol % cols,
-                    };
-                }
+            if let Some(c) = cursor_col {
+                let i = ranges.iter().position(|&(lo, hi)| c >= lo && c < hi).unwrap_or(ranges.len() - 1);
+                new_cursor = Cursor {
+                    row: first_out_row + i,
+                    col: c - ranges[i].0,
+                };
             }
         }
 
         // 3. Keep the LAST `rows` lines. The bottom of a terminal is where the
-        // prompt is, and losing it on resize is the failure people notice.
+        // prompt is, and losing it on resize is the failure people notice. What
+        // is above goes back to the caller.
         let keep_from = out.len().saturating_sub(rows);
+        let kept = out.split_off(keep_from);
         let mut glyph = vec![BLANK; rows * cols];
         let mut style = vec![DEFAULT_STYLE; rows * cols];
         let mut wrapped = vec![false; rows];
-        for (i, src) in (keep_from..out.len()).enumerate() {
-            if i >= rows {
-                break;
-            }
-            let (g, st, w) = &out[src];
-            glyph[i * cols..(i + 1) * cols].copy_from_slice(g);
-            style[i * cols..(i + 1) * cols].copy_from_slice(st);
-            wrapped[i] = *w;
+        for (i, row) in kept.iter().enumerate() {
+            glyph[i * cols..(i + 1) * cols].copy_from_slice(&row.glyph);
+            style[i * cols..(i + 1) * cols].copy_from_slice(&row.style);
+            wrapped[i] = row.wrapped;
         }
 
         self.glyph = glyph;
@@ -423,33 +450,75 @@ impl Grid {
             col: new_cursor.col.min(cols.saturating_sub(1)),
         };
         self.mark_all_dirty();
+        out
     }
+}
 
-    /// Height-only resize: no re-wrapping, keep the bottom of the screen.
-    fn resize_rows_only(&mut self, rows: usize) {
-        let cols = self.cols;
-        let mut glyph = vec![BLANK; rows * cols];
-        let mut style = vec![DEFAULT_STYLE; rows * cols];
-        let mut wrapped = vec![false; rows];
+/// A row that fell off the top in [`Grid::resize_spilling`]: full width, as it
+/// was on screen.
+#[derive(Debug)]
+pub struct Spill {
+    pub glyph: Vec<u32>,
+    pub style: Vec<StyleId>,
+    pub wrapped: bool,
+}
 
-        let keep = rows.min(self.rows);
-        let src_from = self.rows - keep;
-        for i in 0..keep {
-            let (g, st) = self.row(src_from + i);
-            glyph[i * cols..(i + 1) * cols].copy_from_slice(g);
-            style[i * cols..(i + 1) * cols].copy_from_slice(st);
-            wrapped[i] = self.is_wrapped(src_from + i);
+/// Is `g` the first half of a double-width cell?
+///
+/// Interned grapheme ids count as wide: their width is not known here, and
+/// treating a narrow one as wide keeps a cell, where the opposite would drop
+/// half a glyph.
+#[inline]
+pub(crate) fn is_wide_lead(g: u32) -> bool {
+    if g == WIDE_SPACER || g == BLANK {
+        return false;
+    }
+    if g & GRAPHEME_TAG != 0 {
+        return true;
+    }
+    char::from_u32(g).is_some_and(|c| crate::width::char_width(c) == 2)
+}
+
+/// Does this wrapped row end in a padding cell?
+///
+/// A wide glyph that does not fit in a row's last cell moves to the next row
+/// whole, and the cell it left is padding: [`WIDE_SPACER`] with no wide glyph
+/// in front of it. The renderer and copy already skip spacers. Reflow must
+/// drop it when joining rows, or every join puts a space before the glyph.
+#[inline]
+pub(crate) fn ends_in_pad(row: &[u32]) -> bool {
+    match row {
+        [] => false,
+        [.., last] if *last != WIDE_SPACER => false,
+        [_] => true,
+        [.., before, _] => !is_wide_lead(*before),
+    }
+}
+
+/// Split a logical line of `len` cells into row ranges at most `cols` wide.
+///
+/// A range never ends between a wide glyph and its spacer: it ends one cell
+/// early instead, and the caller pads that row. `len` may exceed
+/// `glyph.len()`; the cells past the end are blank. An empty line is one
+/// empty row, because a blank line is a blank line on screen.
+///
+/// Complexity: O(len / cols).
+pub(crate) fn split_line(glyph: &[u32], len: usize, cols: usize, out: &mut Vec<(usize, usize)>) {
+    out.clear();
+    let cols = cols.max(1);
+    let mut lo = 0;
+    loop {
+        let mut hi = (lo + cols).min(len);
+        // Leave room for at least one cell, or a one-column terminal would
+        // never move forward.
+        if hi < glyph.len() && glyph[hi] == WIDE_SPACER && hi - lo >= 2 {
+            hi -= 1;
         }
-
-        let cursor_row = self.cursor.row.saturating_sub(src_from);
-        self.glyph = glyph;
-        self.style = style;
-        self.wrapped = wrapped;
-        self.rows = rows;
-        self.row_offset = 0;
-        self.dirty = vec![0; dirty_words(rows)];
-        self.cursor.row = cursor_row.min(rows.saturating_sub(1));
-        self.mark_all_dirty();
+        out.push((lo, hi));
+        if hi >= len {
+            break;
+        }
+        lo = hi;
     }
 }
 

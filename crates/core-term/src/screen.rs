@@ -70,6 +70,10 @@ impl Default for Modes {
     }
 }
 
+/// How much of a line that began in history a resize pulls back to re-wrap
+/// with the screen (`Scrollback::take_continued_line`).
+const MAX_HEAD_ROWS: usize = 1_024;
+
 impl Screen {
     pub fn new(rows: usize, cols: usize) -> Self {
         Screen {
@@ -161,14 +165,31 @@ impl Screen {
     }
 
     pub fn resize(&mut self, rows: usize, cols: usize) {
-        self.grid.resize(rows, cols);
-        if let Some(alt) = &mut self.alt {
-            alt.resize(rows, cols);
+        if rows == self.grid.rows() && cols == self.grid.cols() {
+            return;
+        }
+        // The main screen re-wraps together with the start of its first line
+        // when that line began in history, and what no longer fits goes to
+        // history: nothing is dropped, nothing is cut at the old screen edge.
+        // It does this even while the alternate screen is showing, since it is
+        // the main screen's lines that history holds.
+        let head = self.scrollback.take_continued_line(MAX_HEAD_ROWS);
+        let main = match &mut self.alt {
+            Some(main) => main,
+            None => &mut self.grid,
+        };
+        for r in main.resize_spilling(rows, cols, head) {
+            self.scrollback.push(Row::trimmed(&r.glyph, &r.style, r.wrapped));
+        }
+        if self.alt.is_some() {
+            // Full-screen programs redraw on SIGWINCH; their rows are never
+            // history.
+            self.grid.resize(rows, cols);
         }
         // §5.6 splits reflow in two: the viewport is re-wrapped now (above,
-        // bounded by rows x cols), history is queued and done in chunks. A drag
-        // resize emits an event per pointer move, so the expensive half must not
-        // run synchronously here.
+        // bounded by rows x cols plus one line), history is queued and done in
+        // chunks. A drag resize emits an event per pointer move, so the
+        // expensive half must not run synchronously here.
         self.scrollback.request_reflow(cols);
         self.pending_wrap = false;
     }
@@ -289,6 +310,14 @@ impl Perform for Screen {
             // A double-width character cannot straddle the right edge, so wrap
             // BEFORE writing rather than clipping it in half.
             if self.grid.cursor.col + 1 >= self.grid.cols() {
+                // The row continues on the next one, and the cell left over is
+                // padding, not a space (grid::ends_in_pad). Without the flag a
+                // resize would break the line here.
+                let (row, col) = (self.grid.cursor.row, self.grid.cursor.col);
+                if self.grid.cols() >= 2 {
+                    self.grid.set(row, col, WIDE_SPACER, self.pen_id);
+                    self.grid.set_wrapped(row, true);
+                }
                 self.grid.cursor.col = 0;
                 self.newline();
             }
@@ -403,6 +432,15 @@ impl Perform for Screen {
                     }
                     _ => self.grid.clear_all(pen),
                 }
+                // Row 0 was erased whole: it no longer continues the newest
+                // line in history.
+                let whole_top = match params.raw(0) {
+                    0 => cursor.row == 0 && cursor.col == 0,
+                    _ => true,
+                };
+                if whole_top && self.alt.is_none() {
+                    self.scrollback.end_line();
+                }
             }
             b'K' => {
                 let pen = self.pen_id;
@@ -454,6 +492,7 @@ impl Perform for Screen {
                 // modes, or the arrows stay in application mode at the prompt.
                 self.leave_alt();
                 self.grid.clear_all(DEFAULT_STYLE);
+                self.scrollback.end_line();
                 self.set_pen(Style::default());
                 self.move_to(0, 0);
                 self.modes = Modes::default();
@@ -547,6 +586,181 @@ mod tests {
             after.iter().any(|l| l == "second"),
             "an unrelated line was lost or joined: {after:?}"
         );
+    }
+
+    /* ---- reflow: nothing lost, nothing split, nothing glued (§5.6) ---- */
+
+    /// History as text, oldest first.
+    fn history(s: &Screen) -> Vec<String> {
+        s.scrollback().iter().map(row_text).collect()
+    }
+
+    fn settle(s: &mut Screen) {
+        while s.reflow_step() {}
+    }
+
+    /// Narrowing re-wraps the screen into more rows than fit. The rows that no
+    /// longer fit at the top are history, not garbage.
+    #[test]
+    fn narrowing_moves_the_overflow_into_history() {
+        let mut s = Screen::new(3, 10);
+        feed(&mut s, b"aaaaaaaaaa\r\nbbbbbbbbbb\r\nc");
+        s.resize(3, 5);
+        settle(&mut s);
+        assert_eq!(line(&s, 0), "bbbbb");
+        assert_eq!(line(&s, 2), "c");
+        assert_eq!(history(&s), ["aaaaa", "aaaaa"], "the first line fell off the top");
+        // And widening again brings it back as one line in history.
+        s.resize(3, 10);
+        settle(&mut s);
+        assert_eq!(history(&s), ["aaaaaaaaaa"]);
+    }
+
+    /// Shrinking the height: rows above the new top go to history, and blank
+    /// rows below the cursor go first, so a prompt at the top stays put.
+    #[test]
+    fn shrinking_the_height_moves_rows_into_history_not_away() {
+        let mut s = Screen::new(3, 10);
+        feed(&mut s, b"one\r\ntwo\r\nthree");
+        s.resize(2, 10);
+        assert_eq!(line(&s, 0), "two");
+        assert_eq!(line(&s, 1), "three");
+        assert_eq!(history(&s), ["one"]);
+
+        let mut s = Screen::new(24, 10);
+        feed(&mut s, b"$ ");
+        s.resize(10, 10);
+        assert_eq!(line(&s, 0), "$", "the prompt at the top was pushed off");
+        assert_eq!((s.grid().cursor.row, s.grid().cursor.col), (0, 2));
+        assert!(history(&s).is_empty(), "blank rows are not history");
+    }
+
+    /// A wide glyph never straddles a row boundary after reflow, and the cell it
+    /// vacated is not a space when the line is joined again.
+    #[test]
+    fn reflow_never_splits_a_wide_character() {
+        let mut s = Screen::new(3, 10);
+        feed(&mut s, "ab日c".as_bytes());
+        s.resize(3, 3);
+        assert_eq!(line(&s, 0), "ab", "日 must move down whole");
+        assert_eq!(s.grid().cell(1, 0).0, '日' as u32);
+        assert_eq!(s.grid().cell(1, 1).0, WIDE_SPACER);
+        // `line` shows the spacer as a blank cell: 日 takes two columns.
+        assert_eq!(line(&s, 1), "日 c");
+        s.resize(3, 10);
+        assert_eq!(s.grid().cell(0, 2).0, '日' as u32, "a space was put back before 日");
+        assert_eq!(s.grid().cell(0, 4).0, b'c' as u32);
+    }
+
+    /// The parser wraps a wide glyph that does not fit at the right edge. That
+    /// row continues; a resize must not treat it as a line break.
+    #[test]
+    fn a_wide_character_wrapped_at_the_edge_rejoins_when_widened() {
+        let mut s = Screen::new(3, 5);
+        feed(&mut s, "abcd日".as_bytes());
+        s.resize(3, 10);
+        assert_eq!(s.grid().cell(0, 4).0, '日' as u32, "the line was split at the old edge");
+        assert_eq!(s.grid().cell(1, 0).0, BLANK);
+    }
+
+    /// A line that starts in history and continues on screen is one line.
+    #[test]
+    fn a_line_split_between_history_and_screen_is_rejoined() {
+        let mut s = Screen::new(2, 4);
+        feed(&mut s, b"abcdefghijkl");
+        assert_eq!(history(&s), ["abcd"]);
+        s.resize(2, 20);
+        settle(&mut s);
+        assert_eq!(line(&s, 0), "abcdefghijkl");
+        assert!(history(&s).is_empty());
+    }
+
+    /// After a clear, the top of the screen no longer continues history.
+    #[test]
+    fn clearing_the_screen_ends_the_line_in_history() {
+        let mut s = Screen::new(2, 4);
+        feed(&mut s, b"abcdefghijkl\x1b[2J\x1b[Hxyz");
+        s.resize(2, 20);
+        settle(&mut s);
+        assert_eq!(line(&s, 0), "xyz", "unrelated text was glued to history");
+        assert_eq!(history(&s), ["abcd"]);
+    }
+
+    /// The cursor keeps its place in its line even past trimmed trailing
+    /// blanks: after "$ " it must not land on the "$".
+    #[test]
+    fn the_cursor_keeps_its_column_past_trailing_blanks() {
+        let mut s = Screen::new(3, 10);
+        feed(&mut s, b"$ ");
+        s.resize(3, 2);
+        let c = s.grid().cursor;
+        assert_eq!(line(&s, 0), "$");
+        assert_eq!((c.row, c.col), (1, 0), "typing would overwrite the prompt");
+    }
+
+    /// Every logical line, history then screen, wrapped rows joined, pad cells
+    /// and spacers dropped, trailing blanks and trailing empty lines removed.
+    fn logical_text(s: &Screen) -> Vec<String> {
+        let mut rows: Vec<(Vec<u32>, bool)> =
+            s.scrollback().iter().map(|r| (r.glyph.clone(), r.wrapped)).collect();
+        for r in 0..s.grid().rows() {
+            rows.push((s.grid().row(r).0.to_vec(), s.grid().is_wrapped(r)));
+        }
+        let mut lines = Vec::new();
+        let mut cur = String::new();
+        for (glyph, wrapped) in rows {
+            cur.extend(glyph.iter().filter(|&&g| g != WIDE_SPACER).map(|&g| char::from_u32(g).unwrap_or('?')));
+            if !wrapped {
+                lines.push(cur.trim_end().to_string());
+                cur.clear();
+            }
+        }
+        lines.push(cur.trim_end().to_string());
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        lines
+    }
+
+    proptest::proptest! {
+        /// §16: "proptest for the parser, reflow, and prediction". The reflow
+        /// property: whatever the text and however the window is resized, the
+        /// lines read back from history plus screen are exactly the lines that
+        /// were written, and no row ends in half a wide glyph.
+        #[test]
+        fn reflow_loses_splits_and_glues_nothing(
+            lines in proptest::collection::vec("[a-z日本語]{0,30}", 0..20),
+            sizes in proptest::collection::vec((1usize..8, 2usize..24), 1..8),
+        ) {
+            let mut s = Screen::new(5, 12);
+            let mut input = String::new();
+            for l in &lines {
+                input.push_str(l);
+                input.push_str("\r\n");
+            }
+            feed(&mut s, input.as_bytes());
+            let mut want: Vec<String> = lines.clone();
+            while want.last().is_some_and(|l| l.is_empty()) {
+                want.pop();
+            }
+            for (rows, cols) in sizes {
+                s.resize(rows, cols);
+                settle(&mut s);
+                proptest::prop_assert_eq!(&logical_text(&s), &want, "after resize to {}x{}", rows, cols);
+                let g = s.grid();
+                for r in 0..g.rows() {
+                    let last = g.cell(r, g.cols() - 1).0;
+                    proptest::prop_assert!(
+                        !crate::grid::is_wide_lead(last),
+                        "row {} ends in half a wide glyph at {}x{}", r, rows, cols
+                    );
+                }
+                for h in s.scrollback().iter() {
+                    proptest::prop_assert!(h.len() <= cols, "history row wider than {}", cols);
+                    proptest::prop_assert!(h.glyph.last().is_none_or(|&g| !crate::grid::is_wide_lead(g)));
+                }
+            }
+        }
     }
 
     fn row_text(r: &crate::scrollback::Row) -> String {
