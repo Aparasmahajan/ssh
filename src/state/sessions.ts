@@ -30,9 +30,13 @@ export interface Tab {
   source?: StreamSource;
 }
 
+/** What shows when no session tab is active: Home, or the pinned SFTP tab. */
+export type View = "home" | "sftp";
+
 interface SessionState {
   tabs: Tab[];
   activeId: string | null;
+  view: View;
 
   openLocal: (shellId: string, title: string) => string;
   openRemote: (connection: ConnectionInfo, kind: TabKind) => string;
@@ -41,6 +45,8 @@ interface SessionState {
   activate: (id: string) => void;
   /** Show the Home tab (hosts and the sidebar pages); sessions keep running. */
   goHome: () => void;
+  /** Show the pinned SFTP tab (two file panes, Termius style). */
+  goSftp: () => void;
   /** Cycle by ±1, wrapping. Drives Ctrl+Shift+[ / ]. */
   cycle: (delta: number) => void;
   /** 1-based, for Ctrl+1..9. */
@@ -59,6 +65,7 @@ const nextId = () => `tab-${++counter}`;
 export const useSessions = create<SessionState>((set, get) => ({
   tabs: [],
   activeId: null,
+  view: "home",
 
   openLocal: (shellId, title) => {
     const id = nextId();
@@ -102,7 +109,8 @@ export const useSessions = create<SessionState>((set, get) => ({
   },
 
   activate: (id) => set({ activeId: id }),
-  goHome: () => set({ activeId: null }),
+  goHome: () => set({ activeId: null, view: "home" }),
+  goSftp: () => set({ activeId: null, view: "sftp" }),
 
   cycle: (delta) => {
     const { tabs, activeId } = get();

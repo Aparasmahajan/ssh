@@ -136,10 +136,14 @@ export function CommandPalette({
       },
       ...(
         [
+          ["keychain", "Keychain", "keys passwords identities vault secrets"],
+          ["snippets", "Snippets", "saved commands run paste"],
+          ["knownhosts", "Known hosts", "host keys fingerprints trust known_hosts"],
           ["logs", "Logs", "log viewer files tail"],
           ["docker", "Docker", "containers extras"],
           ["kubernetes", "Kubernetes", "pods k8s extras"],
           ["databases", "Databases", "sql postgres mysql extras"],
+          ["api", "API client", "rest http requests curl extras"],
         ] as const
       ).map(([module, label, detail]) => ({
         id: `act:${module}`,
@@ -152,8 +156,8 @@ export function CommandPalette({
       {
         id: "act:vault",
         group: "modules",
-        label: "Vault",
-        detail: "secrets passwords credentials unlock master password",
+        label: "Unlock vault",
+        detail: "secrets passwords credentials unlock master password keychain",
         isAction: true,
         action: { kind: "vault" },
       },

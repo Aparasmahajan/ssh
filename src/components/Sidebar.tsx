@@ -2,11 +2,12 @@ import type { ReactNode } from "react";
 import { MODULES, useLayout, type ModuleId } from "@/state/layout";
 import { useSessions } from "@/state/sessions";
 import { CHORD, chordHint } from "@/lib/platform";
-import { IconApi, IconDatabase, IconDocker, IconKey, IconKube, IconLogs, IconMenu, IconServer, IconTunnel } from "./icons";
+import { IconApi, IconDatabase, IconDocker, IconKey, IconKube, IconLogs, IconMenu, IconServer, IconShield, IconSnippet, IconTunnel } from "./icons";
 
 /**
- * The Home tab's navigation: labelled pages, core ones first, then "Extras"
- * (Docker, Kubernetes, Databases), then the vault. Collapses to icons
+ * The Home tab's navigation, in Termius's order: Hosts, Keychain, Port
+ * Forwarding, Snippets, Known Hosts, Logs; then "Extras" (Docker,
+ * Kubernetes, Databases, API Client). Collapses to icons
  * (the menu button, or the tree chord) for more room.
  *
  * Picking a page also returns to the Home tab, so the sidebar is the one
@@ -14,7 +15,10 @@ import { IconApi, IconDatabase, IconDocker, IconKey, IconKube, IconLogs, IconMen
  */
 const ICONS: Record<ModuleId, ReactNode> = {
   workspace: <IconServer />,
+  keychain: <IconKey />,
   transfers: <IconTunnel />,
+  snippets: <IconSnippet />,
+  knownhosts: <IconShield />,
   logs: <IconLogs />,
   docker: <IconDocker />,
   kubernetes: <IconKube />,
@@ -22,7 +26,7 @@ const ICONS: Record<ModuleId, ReactNode> = {
   api: <IconApi />,
 };
 
-export function Sidebar({ onOpenVault }: { onOpenVault: () => void }) {
+export function Sidebar() {
   const activeModule = useLayout((s) => s.activeModule);
   const setActiveModule = useLayout((s) => s.setActiveModule);
   const collapsed = useLayout((s) => s.treeCollapsed);
@@ -54,7 +58,6 @@ export function Sidebar({ onOpenVault }: { onOpenVault: () => void }) {
       {main.map((m) => (
         <Item key={m.id} icon={ICONS[m.id]} label={m.label} active={activeModule === m.id} collapsed={collapsed} onClick={() => go(m.id)} />
       ))}
-      <Item icon={<IconKey />} label="Vault" active={false} collapsed={collapsed} onClick={onOpenVault} />
 
       {collapsed ? (
         <div className="mx-2 my-2 h-px bg-bezel-500" aria-hidden />

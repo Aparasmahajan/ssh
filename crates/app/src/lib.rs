@@ -84,6 +84,11 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         db_window,
         db_schema,
         db_set_view,
+        snippets_list,
+        snippet_save,
+        snippet_delete,
+        known_hosts_list,
+        known_hosts_remove,
         api_collections,
         api_collection_save,
         api_collection_delete,
@@ -487,6 +492,54 @@ async fn db_export(session: u32, sql: String) -> Result<db::Exported, String> {
 #[tauri::command]
 async fn db_cancel(session: u32) -> Result<(), String> {
     db::cancel(session).await
+}
+
+/* ---- Snippets and known hosts -------------------------------------------------- */
+
+#[tauri::command]
+async fn snippets_list() -> Result<Vec<opspilot_core_store::snippets::Snippet>, String> {
+    blocking(opspilot_core_store::snippets::load).await
+}
+
+#[tauri::command]
+async fn snippet_save(
+    snippet: opspilot_core_store::snippets::Snippet,
+) -> Result<Vec<opspilot_core_store::snippets::Snippet>, String> {
+    blocking(move || opspilot_core_store::snippets::upsert(snippet)).await
+}
+
+#[tauri::command]
+async fn snippet_delete(id: String) -> Result<Vec<opspilot_core_store::snippets::Snippet>, String> {
+    blocking(move || opspilot_core_store::snippets::delete(&id)).await
+}
+
+/// The known_hosts file connections verify against, and its entries.
+#[derive(serde::Serialize)]
+struct KnownHosts {
+    path: String,
+    entries: Vec<opspilot_core_ssh::known::KnownHost>,
+}
+
+#[tauri::command]
+async fn known_hosts_list() -> Result<KnownHosts, String> {
+    blocking(|| {
+        let path = opspilot_core_ssh::hostkey::default_known_hosts().ok_or("no home directory")?;
+        let entries = opspilot_core_ssh::known::list(&path)?;
+        Ok(KnownHosts { path: path.to_string_lossy().into_owned(), entries })
+    })
+    .await
+}
+
+/// Remove one entry; `text` must match the line as listed, or nothing changes.
+#[tauri::command]
+async fn known_hosts_remove(line: usize, text: String) -> Result<KnownHosts, String> {
+    blocking(move || {
+        let path = opspilot_core_ssh::hostkey::default_known_hosts().ok_or("no home directory")?;
+        opspilot_core_ssh::known::remove(&path, line, &text)?;
+        let entries = opspilot_core_ssh::known::list(&path)?;
+        Ok(KnownHosts { path: path.to_string_lossy().into_owned(), entries })
+    })
+    .await
 }
 
 /* ---- API client ------------------------------------------------------------- */

@@ -78,6 +78,12 @@ export function keyOf(paneId: string): string | null {
   return e && !e.released ? e.key : null;
 }
 
+/** The live session id in `paneId`, if one is open. */
+export function sessionOf(paneId: string): number | null {
+  const e = entries.get(paneId);
+  return e && !e.released ? e.id : null;
+}
+
 /** End the pane's session. Idempotent. */
 export function release(paneId: string): void {
   const e = entries.get(paneId);

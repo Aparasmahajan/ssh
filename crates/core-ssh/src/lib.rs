@@ -14,6 +14,7 @@ pub mod agent;
 pub mod forward;
 pub mod hostkey;
 pub mod interactive;
+pub mod known;
 pub mod sftp;
 pub mod transport;
 

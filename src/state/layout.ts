@@ -10,7 +10,10 @@ import { load, save } from "@/lib/persist";
  */
 export const MODULES = [
   { id: "workspace", label: "Hosts", extra: false },
+  { id: "keychain", label: "Keychain", extra: false },
   { id: "transfers", label: "Port Forwarding", extra: false },
+  { id: "snippets", label: "Snippets", extra: false },
+  { id: "knownhosts", label: "Known Hosts", extra: false },
   { id: "logs", label: "Logs", extra: false },
   { id: "docker", label: "Docker", extra: true },
   { id: "kubernetes", label: "Kubernetes", extra: true },

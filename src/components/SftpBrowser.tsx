@@ -16,8 +16,9 @@ import type { StoredHost } from "@/lib/workspace";
  * on the right-click menu. Files dragged in from the desktop upload into the
  * pane they are dropped on. The transfer queue sits underneath.
  *
- * The tab's connection opens on the right and this computer on the left, so
- * the view starts where the old local | remote layout did.
+ * This computer opens on the left. The right starts on the connection it was
+ * opened for, or on the host picker; a host sent here later (SFTP on a host
+ * card) opens in an empty pane, else on the right.
  *
  * A copy runs between this computer and a server. Server to server would have
  * to pass through here; it is refused with that said, rather than offered and
@@ -25,10 +26,13 @@ import type { StoredHost } from "@/lib/workspace";
  */
 export function SftpBrowser({
   connection,
+  open,
   hosts,
   onConnectHost,
 }: {
-  connection: ConnectionInfo;
+  connection: ConnectionInfo | null;
+  /** A connection to show; `n` changes for each new request. */
+  open?: { conn: ConnectionInfo; n: number } | null;
   hosts: StoredHost[];
   /** Connect a saved host through the connect dialog; null if cancelled. */
   onConnectHost: (h: StoredHost) => Promise<ConnectionInfo | null>;
@@ -36,8 +40,17 @@ export function SftpBrowser({
   const remote = useCallback((c: ConnectionInfo): PaneTarget => remoteTarget(c, hosts), [hosts]);
   const [panes, setPanes] = useState<Record<PaneId, PaneTarget | null>>(() => ({
     left: { kind: "local", label: "Local" },
-    right: remoteTarget(connection, hosts),
+    right: connection ? remoteTarget(connection, hosts) : null,
   }));
+  useEffect(() => {
+    if (!open) return;
+    setPanes((p) => {
+      const side: PaneId = p.right === null || p.left !== null ? "right" : "left";
+      return { ...p, [side]: remote(open.conn) };
+    });
+    // Only a new request, not a refreshed `remote`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open?.n]);
   // Saved hosts load after the tab opens: refresh names, OS tiles and the
   // read-only flag when they arrive or change.
   useEffect(() => {

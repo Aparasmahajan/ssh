@@ -34,8 +34,10 @@ import { ConnectDialog } from "./ConnectDialog";
 import { SftpBrowser } from "./SftpBrowser";
 import { SessionTabs } from "./SessionTabs";
 import { HostEditor } from "./HostEditor";
-import { ForwardsPanel } from "./ForwardsPanel";
-import { VaultPanel } from "./VaultPanel";
+import { ForwardsPage } from "./ForwardsPage";
+import { KeychainPage } from "./KeychainPage";
+import { SnippetsPage } from "./SnippetsPage";
+import { KnownHostsPage } from "./KnownHostsPage";
 import { DockerPanel } from "./DockerPanel";
 import { ApiPanel } from "./ApiPanel";
 import { DatabasesPanel } from "./DatabasesPanel";
@@ -49,9 +51,10 @@ import { usePanes } from "@/state/panes";
 
 /**
  * The shell, laid out like Termius: a tab strip across the top whose first
- * tab is Home. Home shows a labelled sidebar (Hosts, Port Forwarding, Logs,
- * Vault, then Docker / Kubernetes / Databases under Extras), the chosen page,
- * and the host editor as a panel on the right. Any other tab is a running
+ * tabs are Home and SFTP, both pinned. Home shows a labelled sidebar (Hosts,
+ * Keychain, Port Forwarding, Snippets, Known Hosts, Logs, then the Extras),
+ * the chosen page, and that page's editor as a panel on the right. SFTP is
+ * two file panes, each opened onto any host. Any other tab is a running
  * session, full width, with the inspector beside it if it is turned on.
  *
  * `fallbackHosts` were the web build's demo rows for the old tree; the Hosts
@@ -59,7 +62,7 @@ import { usePanes } from "@/state/panes";
  */
 export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
   const { inspectorCollapsed, zoomed, activeModule } = useLayout();
-  const { tabs, activeId, openLocal, openRemote } = useSessions();
+  const { tabs, activeId, view, openLocal, openRemote } = useSessions();
 
   const [workspace, setWorkspace] = useState<string>("");
   // Module panels opened at least once; see KEEP_MOUNTED.
@@ -79,7 +82,10 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
   } | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [vaultOpen, setVaultOpen] = useState(false);
+  // The pinned SFTP tab: mounted on first visit, then kept (its panes and
+  // folders survive a trip to Home). `sftpOpen` asks it to show a connection.
+  const [sftpVisited, setSftpVisited] = useState(false);
+  const [sftpOpen, setSftpOpen] = useState<{ conn: ConnectionInfo; n: number } | null>(null);
   // Saved forwards that were meant to come up with a host and did not. Held
   // here rather than in the forwards panel because the user may never open that
   // module, and a tunnel they configured to start automatically failing in
@@ -144,11 +150,22 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
   }, [workspace, reload]);
 
   const activeTab = tabs.find((t) => t.id === activeId) ?? null;
-  const home = activeTab === null;
+  const home = activeTab === null && view === "home";
+  const sftpView = activeTab === null && view === "sftp";
   const activeConnection: ConnectionInfo | null = activeTab?.connection ?? null;
-  // The forwards page runs on Home, where no tab is active: give it the most
-  // recently opened remote connection.
-  const lastConnection: ConnectionInfo | null = activeConnection ?? [...tabs].reverse().find((t) => t.connection)?.connection ?? null;
+  useEffect(() => {
+    if (sftpView) setSftpVisited(true);
+  }, [sftpView]);
+
+  /** Connect a saved host through the dialog and hand the connection back. */
+  const connectHost = (h: StoredHost) =>
+    new Promise<ConnectionInfo | null>((resolve) => setConnecting({ prefill: pick(h), resolve }));
+
+  /** Show the Keychain page (the vault lives there). */
+  const openKeychain = () => {
+    useLayout.getState().setActiveModule("keychain");
+    useSessions.getState().goHome();
+  };
 
   /** Open the host panel, from wherever this was asked: it lives on Home. */
   const editHost = (h: StoredHost) => {
@@ -161,6 +178,12 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
     const ws = await hostUpsert(workspace || "default", h);
     setStored(ws.host ?? []);
     setEditing(null);
+  };
+
+  /** Save a host from the forwards page, leaving the host panel alone. */
+  const saveForwardHost = async (h: StoredHost) => {
+    const ws = await hostUpsert(workspace || "default", h);
+    setStored(ws.host ?? []);
   };
 
   /** A one-off connection from the search box: a host that is never saved. */
@@ -209,7 +232,7 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
         useSessions.getState().goHome();
         break;
       case "vault":
-        setVaultOpen(true);
+        openKeychain();
         break;
       case "find":
         useFind.getState().show();
@@ -225,7 +248,10 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
 
   /** The Home tab's page (the kept-mounted module panels are rendered apart). */
   const page = () => {
-    if (activeModule === "transfers") return <ForwardsPanel connection={lastConnection} />;
+    if (activeModule === "transfers") return <ForwardsPage hosts={stored} onSaveHost={saveForwardHost} connectHost={connectHost} />;
+    if (activeModule === "keychain") return <KeychainPage hosts={stored} onEditHost={editHost} />;
+    if (activeModule === "snippets") return <SnippetsPage />;
+    if (activeModule === "knownhosts") return <KnownHostsPage />;
     // Always via the connect dialog: a stored host holds no password, and a
     // key may need a passphrase. Prefilled, so it is one click plus a secret.
     return (
@@ -244,18 +270,9 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
 
   /** A session tab: its terminal split tree, or its SFTP browser. */
   const session = () => {
-    if (!IS_DESKTOP || !activeTab) return <SessionSurfacePlaceholder />;
+    if (!IS_DESKTOP || !activeTab) return sftpView ? null : <SessionSurfacePlaceholder />;
     if (activeTab.kind === "sftp" && activeTab.connection) {
-      return (
-        <SftpBrowser
-          key={activeTab.id}
-          connection={activeTab.connection}
-          hosts={stored}
-          onConnectHost={(h) =>
-            new Promise<ConnectionInfo | null>((resolve) => setConnecting({ prefill: pick(h), resolve }))
-          }
-        />
-      );
+      return <SftpBrowser key={activeTab.id} connection={activeTab.connection} hosts={stored} onConnectHost={connectHost} />;
     }
     // Each tab owns a split tree; an unsplit tab is a tree with one leaf, so
     // there is no separate "single pane" path to keep in sync.
@@ -306,7 +323,7 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
         )}
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          {home && !zoomed && <Sidebar onOpenVault={() => setVaultOpen(true)} />}
+          {home && !zoomed && <Sidebar />}
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {/* Module panels stay mounted once visited and are hidden, not
@@ -327,10 +344,17 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
                   </div>
                 ) : null,
               )}
+            {IS_DESKTOP && sftpVisited && (
+              <div className={sftpView ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
+                <PanelBoundary name="SFTP">
+                  <SftpBrowser connection={null} open={sftpOpen} hosts={stored} onConnectHost={connectHost} />
+                </PanelBoundary>
+              </div>
+            )}
             {home ? !keptVisible && page() : session()}
           </div>
 
-          {home && editing && (
+          {home && editing && activeModule === "workspace" && (
             <HostEditor
               host={editing}
               onSave={(h) => void saveHost(h)}
@@ -344,15 +368,13 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
             />
           )}
 
-          {!home && !zoomed && !inspectorCollapsed && IS_DESKTOP && (
+          {activeTab && !zoomed && !inspectorCollapsed && IS_DESKTOP && (
             <Inspector connection={activeConnection} />
           )}
         </div>
       </section>
 
-      <StatusRail onOpenVault={() => setVaultOpen(true)} />
-
-      {vaultOpen && <VaultPanel onClose={() => setVaultOpen(false)} />}
+      <StatusRail onOpenVault={openKeychain} />
 
       <FindBar />
 
@@ -379,7 +401,11 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
           }}
           onConnected={(c, alsoSftp, passwordRef) => {
             if (connecting.resolve) connecting.resolve(c);
-            else openRemote(c, alsoSftp ? "sftp" : "shell");
+            else if (alsoSftp) {
+              // SFTP opens in the pinned SFTP tab, beside whatever it shows.
+              setSftpOpen((o) => ({ conn: c, n: (o?.n ?? 0) + 1 }));
+              useSessions.getState().goSftp();
+            } else openRemote(c, "shell");
             // A password typed (and remembered) for a saved host: keep its
             // vault reference on the host, so the next connect asks nothing.
             const saved = stored.find((h) => h.id === connecting.prefill?.id);

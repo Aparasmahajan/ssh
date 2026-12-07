@@ -187,3 +187,40 @@ export const IconApi = ({ size }: P) => (
     <path d="M5 4.5 1.5 8 5 11.5M11 4.5 14.5 8 11 11.5M9.25 3 6.75 13" />
   </Svg>
 );
+
+/** Snippets: a code block with braces. */
+export const IconSnippet = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M5.5 2.5H4.75c-.7 0-1.25.55-1.25 1.25v2.5L2 8l1.5 1.75v2.5c0 .7.55 1.25 1.25 1.25h.75" />
+    <path d="M10.5 2.5h.75c.7 0 1.25.55 1.25 1.25v2.5L14 8l-1.5 1.75v2.5c0 .7-.55 1.25-1.25 1.25h-.75" />
+  </Svg>
+);
+
+/** Known hosts: a shield with a tick. */
+export const IconShield = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M8 1.75 13 3.5v4c0 3-2.1 5.4-5 6.75C5.1 12.9 3 10.5 3 7.5v-4z" />
+    <path d="M5.75 8 7.25 9.5 10.25 6.5" />
+  </Svg>
+);
+
+/** A play triangle: run. */
+export const IconPlay = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M5 3.25v9.5L12.5 8z" />
+  </Svg>
+);
+
+/** A square: stop. */
+export const IconStop = ({ size }: P) => (
+  <Svg size={size}>
+    <rect x="4" y="4" width="8" height="8" rx="1" />
+  </Svg>
+);
+
+/** Two arrows up and down: file transfer. */
+export const IconTransfer = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5" />
+  </Svg>
+);

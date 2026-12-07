@@ -20,6 +20,7 @@ pub mod databases;
 pub mod keys;
 pub mod model;
 pub mod paths;
+pub mod snippets;
 pub mod store;
 pub mod vault;
 pub mod watch;

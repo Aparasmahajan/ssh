@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useSessions } from "@/state/sessions";
 import { CHORD, hasMod, isAppChord } from "@/lib/platform";
-import { IconHome } from "./icons";
+import { IconHome, IconTransfer } from "./icons";
 
 /**
  * The session tab strip — UI_BUILD_GUIDE Step 6.
@@ -17,7 +17,7 @@ import { IconHome } from "./icons";
  * faked with random numbers.
  */
 export function SessionTabs({ onNew }: { onNew: () => void }) {
-  const { tabs, activeId, activate, close, cycle, activateIndex, move, goHome } = useSessions();
+  const { tabs, activeId, view, activate, close, cycle, activateIndex, move, goHome, goSftp } = useSessions();
   // The tab under the pointer during a drag. Only used to dim it; the reorder
   // itself happens live on drag-over, so the strip always shows where the tab
   // will land rather than promising it with a separate indicator.
@@ -87,18 +87,22 @@ export function SessionTabs({ onNew }: { onNew: () => void }) {
     >
       {/* Home: the hosts and the sidebar pages. Pinned first, never closes;
           sessions keep running while it is showing. */}
-      <div
-        role="tab"
-        aria-selected={activeId === null}
-        tabIndex={0}
+      <Pinned
+        on={activeId === null && view === "home"}
         onClick={goHome}
-        onKeyDown={(e) => e.key === "Enter" && goHome()}
-        title="Home: hosts, port forwarding, logs and extras"
-        className={`flex h-[30px] shrink-0 cursor-default items-center gap-2 rounded px-3 text-base font-medium transition-colors duration-hover ${activeId === null ? "bg-tab-active text-text-hi" : "bg-tab-idle text-text-mid hover:text-text-hi"}`}
-      >
-        <IconHome size={16} />
-        Home
-      </div>
+        title="Home: hosts, keychain, port forwarding, snippets and extras"
+        icon={<IconHome size={16} />}
+        label="Home"
+      />
+      {/* SFTP: two file panes, each opened onto any host. Pinned like Home,
+          as in Termius; it keeps its panes while you are elsewhere. */}
+      <Pinned
+        on={activeId === null && view === "sftp"}
+        onClick={goSftp}
+        title="SFTP: copy files between this computer and your hosts"
+        icon={<IconTransfer size={16} />}
+        label="SFTP"
+      />
       {tabs.map((t, index) => {
         const isActive = t.id === activeId;
         return (
@@ -185,6 +189,23 @@ export function SessionTabs({ onNew }: { onNew: () => void }) {
       >
         +
       </button>
+    </div>
+  );
+}
+
+function Pinned({ on, onClick, title, icon, label }: { on: boolean; onClick: () => void; title: string; icon: ReactNode; label: string }) {
+  return (
+    <div
+      role="tab"
+      aria-selected={on}
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => e.key === "Enter" && onClick()}
+      title={title}
+      className={`flex h-[30px] shrink-0 cursor-default items-center gap-2 rounded px-3 text-base font-medium transition-colors duration-hover ${on ? "bg-tab-active text-text-hi" : "bg-tab-idle text-text-mid hover:text-text-hi"}`}
+    >
+      {icon}
+      {label}
     </div>
   );
 }
