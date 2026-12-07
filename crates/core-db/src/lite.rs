@@ -21,6 +21,8 @@ use crate::model::{Cell, ColumnMeta, Kind, Sink, Wait, CHUNK};
 
 pub enum Job {
     Run(String, Sink),
+    /// Read the tables and columns (`crate::schema`).
+    Schema(tokio::sync::oneshot::Sender<Result<crate::schema::Schema, String>>),
 }
 
 /// A connection living on its own thread. Dropping this ends the thread.
@@ -51,13 +53,20 @@ impl Lite {
         std::thread::Builder::new()
             .name("opspilot-sqlite".into())
             .spawn(move || {
-                while let Ok(Job::Run(sql, sink)) = rx.recv() {
-                    // Superseded or closed while queued: never execute it.
-                    if sink.query().is_cancelled() {
-                        sink.fail("cancelled before it started".into());
-                        continue;
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        Job::Run(sql, sink) => {
+                            // Superseded or closed while queued: never execute it.
+                            if sink.query().is_cancelled() {
+                                sink.fail("cancelled before it started".into());
+                                continue;
+                            }
+                            run(&conn, &sql, sink);
+                        }
+                        Job::Schema(reply) => {
+                            let _ = reply.send(crate::schema::load_lite(&conn));
+                        }
                     }
-                    run(&conn, &sql, sink);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -69,6 +78,17 @@ impl Lite {
             mpsc::TrySendError::Full(_) => "sqlite busy: previous queries still stopping".to_string(),
             mpsc::TrySendError::Disconnected(_) => "sqlite worker stopped".to_string(),
         })
+    }
+
+    /// Queue a schema read behind whatever is running. The caller bounds the
+    /// wait: a query parked on demand holds the thread until it is done.
+    pub fn schema(&self) -> Result<tokio::sync::oneshot::Receiver<Result<crate::schema::Schema, String>>, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.tx.try_send(Job::Schema(tx)).map_err(|e| match e {
+            mpsc::TrySendError::Full(_) => "sqlite busy: previous queries still stopping".to_string(),
+            mpsc::TrySendError::Disconnected(_) => "sqlite worker stopped".to_string(),
+        })?;
+        Ok(rx)
     }
 
     /// Abort whatever statement is executing right now.

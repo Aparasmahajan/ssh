@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { DbSchema } from "./sqlComplete";
+export type { DbSchema, DbTable } from "./sqlComplete";
 
 /** Mirrors `opspilot_core_store::databases::DbProfile`. No password field —
  *  by design there is nowhere to store one. */
@@ -57,6 +59,8 @@ export const dbRun = (session: number, sql: string) => invoke<number>("db_run", 
 export const dbExport = (session: number, sql: string) =>
   invoke<{ rows: number; path: string }>("db_export", { session, sql });
 export const dbCancel = (session: number) => invoke<void>("db_cancel", { session });
+/** Tables and columns, for the schema browser and autocomplete. */
+export const dbSchema = (session: number) => invoke<DbSchema>("db_schema", { session });
 export const dbWindow = (session: number, offset: number, limit: number) =>
   invoke<DbWindow | null>("db_window", { session, offset, limit });
 export const dbSetView = (session: number, sortColumn: number | null, descending: boolean, filter: string) =>

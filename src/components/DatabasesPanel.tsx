@@ -8,6 +8,8 @@ import {
   dbProfiles,
   dbRun,
   dbExport,
+  dbSchema,
+  type DbSchema,
   dbSetView,
   dbWindow,
   type DbOpened,
@@ -16,6 +18,8 @@ import {
 } from "@/lib/db";
 import { DataTable, ROW_H, type Column, type Sort } from "./DataTable";
 import { ConfirmButton, Dot, ErrorStrip, FilterInput, ModuleHeader, PaneMessage, ToolButton } from "./ModuleKit";
+import { SchemaBrowser } from "./SchemaBrowser";
+import { SqlEditor } from "./SqlEditor";
 
 /**
  * Databases module — Postgres, MySQL/MariaDB, SQLite.
@@ -399,6 +403,37 @@ function QueryWorkspace({
   const [error, setError] = useState<string | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
+  /* ---- Schema: browser and autocomplete ---------------------------------- */
+
+  const [schema, setSchema] = useState<DbSchema | null>(null);
+  const [schemaLoading, setSchemaLoading] = useState(false);
+  const [schemaError, setSchemaError] = useState<string | null>(null);
+  const [showSchema, setShowSchema] = useState(true);
+
+  const loadSchema = useCallback(() => {
+    setSchemaLoading(true);
+    setSchemaError(null);
+    dbSchema(session)
+      .then(setSchema)
+      .catch((e: unknown) => setSchemaError(String(e)))
+      .finally(() => setSchemaLoading(false));
+  }, [session]);
+
+  // Right after connecting, when nothing else is using the connection.
+  useEffect(loadSchema, [loadSchema]);
+
+  /** Put `text` at the caret (over the selection), and keep typing after it. */
+  const insertAtCaret = useCallback((text: string) => {
+    const el = editorRef.current;
+    if (!el) return;
+    const { selectionStart: a, selectionEnd: b } = el;
+    setSql((v) => v.slice(0, a) + text + v.slice(b));
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(a + text.length, a + text.length);
+    });
+  }, []);
+
   // Visible range from the table, kept in a ref: the poll reads it, and
   // changing it must not restart the poll.
   const range = useRef({ start: 0, end: 60 });
@@ -429,11 +464,16 @@ function QueryWorkspace({
     }
   }, [session, sql]);
 
-  const run = useCallback(async () => {
+  /** Schema-changing statements reload the schema browser when they finish. */
+  const ranDdl = useRef(false);
+
+  const run = useCallback(async (override?: string) => {
     const el = editorRef.current;
     // Run the selection if there is one — the habit every SQL client teaches.
     const text =
-      el && el.selectionStart !== el.selectionEnd ? sql.slice(el.selectionStart, el.selectionEnd) : sql;
+      override ??
+      (el && el.selectionStart !== el.selectionEnd ? sql.slice(el.selectionStart, el.selectionEnd) : sql);
+    ranDdl.current = /\b(create|alter|drop|rename)\b/i.test(text);
     setError(null);
     setSort(null);
     setFilter("");
@@ -491,6 +531,14 @@ function QueryWorkspace({
       window.clearInterval(t);
     };
   }, [seq, session]);
+
+  // A CREATE/ALTER/DROP that finished changed the tables: reload them.
+  useEffect(() => {
+    if (win?.done && !win.error && ranDdl.current) {
+      ranDdl.current = false;
+      loadSchema();
+    }
+  }, [win?.done, win?.error, loadSchema]);
 
   // Sort and filter are applied in Rust. Filter is debounced: each keystroke
   // re-scans the whole result.
@@ -553,7 +601,7 @@ function QueryWorkspace({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <ModuleHeader title="SQL" detail={opened.label} status={{ tone: "live", text: "connected" }}>
-        <ToolButton onClick={() => void run()} title="Run (Ctrl+Enter); runs the selection if any">
+        <ToolButton onClick={() => void run()} title="Run (Ctrl+Enter); runs the selection if any. Ctrl+Space suggests names">
           ▶ run
         </ToolButton>
         <ToolButton
@@ -569,53 +617,65 @@ function QueryWorkspace({
         >
           cancel
         </ToolButton>
+        <ToolButton onClick={() => setShowSchema((v) => !v)} title="Show or hide the tables and columns">
+          schema
+        </ToolButton>
         <ToolButton onClick={onDisconnect}>disconnect</ToolButton>
       </ModuleHeader>
       {exported && <div className="num border-b-hairline border-bezel-500 px-3 py-1 text-micro text-cyan-400">{exported}</div>}
 
-      <textarea
-        ref={editorRef}
-        value={sql}
-        onChange={(e) => setSql(e.target.value)}
-        onKeyDown={(e) => {
-          // Ctrl+Enter on every platform: ⌘⏎ is the zoom chord on macOS.
-          if (e.key === "Enter" && e.ctrlKey && !e.shiftKey) {
-            e.preventDefault();
-            e.stopPropagation();
-            void run();
-          }
-        }}
-        spellCheck={false}
-        aria-label="SQL"
-        className="h-[150px] shrink-0 resize-y border-b-hairline border-bezel-500 bg-chassis-900 p-3
-                   font-[family-name:var(--font-term)] text-small text-text-hi outline-none"
-      />
-
-      <div className="flex h-[30px] shrink-0 items-center gap-3 border-b-hairline border-bezel-500 px-3">
-        <span className={`num text-micro ${win?.error ? "text-red-500" : "text-text-mid"}`}>{status}</span>
-        <span className="ml-auto" />
-        {win && win.columns.length > 0 && (
-          <FilterInput value={filter} onChange={setFilter} placeholder="filter rows" />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {showSchema && (
+          <SchemaBrowser
+            schema={schema}
+            engine={opened.engine}
+            loading={schemaLoading}
+            error={schemaError}
+            onRefresh={loadSchema}
+            onInsert={insertAtCaret}
+            onPreview={(q) => {
+              setSql(q);
+              void run(q);
+            }}
+          />
         )}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <SqlEditor
+            value={sql}
+            onChange={setSql}
+            onRun={() => void run()}
+            schema={schema}
+            engine={opened.engine}
+            editorRef={editorRef}
+          />
+
+          <div className="flex h-[30px] shrink-0 items-center gap-3 border-b-hairline border-bezel-500 px-3">
+            <span className={`num text-micro ${win?.error ? "text-red-500" : "text-text-mid"}`}>{status}</span>
+            <span className="ml-auto" />
+            {win && win.columns.length > 0 && (
+              <FilterInput value={filter} onChange={setFilter} placeholder="filter rows" />
+            )}
+          </div>
+
+          <ErrorStrip error={error ?? win?.error ?? null} onDismiss={() => setError(null)} />
+
+          {win && win.columns.length > 0 ? (
+            <DataTable
+              label="Result"
+              columns={columns}
+              rowCount={win.sorting ? 0 : win.view_rows}
+              rowAt={rowAt}
+              rowKey={(r) => String(r.index)}
+              onVisibleRange={onVisibleRange}
+              sort={sort}
+              onSort={setSort}
+              empty={win.sorting ? "sorting…" : win.done ? "no rows" : "running…"}
+            />
+          ) : (
+            <div className="flex-1" style={{ minHeight: ROW_H }} />
+          )}
+        </div>
       </div>
-
-      <ErrorStrip error={error ?? win?.error ?? null} onDismiss={() => setError(null)} />
-
-      {win && win.columns.length > 0 ? (
-        <DataTable
-          label="Result"
-          columns={columns}
-          rowCount={win.sorting ? 0 : win.view_rows}
-          rowAt={rowAt}
-          rowKey={(r) => String(r.index)}
-          onVisibleRange={onVisibleRange}
-          sort={sort}
-          onSort={setSort}
-          empty={win.sorting ? "sorting…" : win.done ? "no rows" : "running…"}
-        />
-      ) : (
-        <div className="flex-1" style={{ minHeight: ROW_H }} />
-      )}
     </div>
   );
 }

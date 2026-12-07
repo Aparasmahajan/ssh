@@ -154,6 +154,12 @@ pub async fn close(id: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Tables and columns, for the schema browser and SQL autocomplete.
+pub async fn schema(id: u32) -> Result<opspilot_core_db::schema::Schema, String> {
+    let s = get(id)?;
+    on_runtime(async move { s.session.schema().await }).await
+}
+
 async fn shutdown(s: Arc<Open>) {
     // Normally the only reference; if a window call still holds one, the
     // last drop disconnects instead.

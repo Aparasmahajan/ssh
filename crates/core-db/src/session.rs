@@ -215,6 +215,36 @@ impl Session {
         q
     }
 
+    /// The tables and columns, for the schema browser and autocomplete.
+    ///
+    /// Runs on the session's own connection, so it waits for the query using
+    /// it. A query parked on demand (the grid has not scrolled to its end)
+    /// holds the connection until it finishes or is cancelled, so the wait is
+    /// bounded and reports "busy" rather than cancelling the user's result.
+    /// Call on a tokio runtime.
+    pub async fn schema(&self) -> Result<crate::schema::Schema, String> {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+        let busy = |_| "the connection is busy with a query; refresh when it is done or cancelled".to_string();
+        match &self.conn {
+            Conn::Pg { client, .. } => {
+                let c = tokio::time::timeout(WAIT, client.lock()).await.map_err(busy)?;
+                crate::schema::load_pg(&c).await
+            }
+            Conn::My { conn, .. } => {
+                let mut guard = tokio::time::timeout(WAIT, conn.lock()).await.map_err(busy)?;
+                let c = guard.as_mut().ok_or("connection lost; reconnect")?;
+                crate::schema::load_my(c).await
+            }
+            Conn::Lite(l) => {
+                let rx = l.schema()?;
+                tokio::time::timeout(WAIT, rx)
+                    .await
+                    .map_err(busy)?
+                    .map_err(|_| "sqlite worker stopped".to_string())?
+            }
+        }
+    }
+
     pub fn current(&self) -> Option<Query> {
         self.current
             .lock()

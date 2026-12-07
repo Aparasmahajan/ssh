@@ -81,6 +81,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         log_close,
         db_cancel,
         db_window,
+        db_schema,
         db_set_view,
         k8s_contexts,
         k8s_snapshot,
@@ -475,6 +476,11 @@ async fn db_export(session: u32, sql: String) -> Result<db::Exported, String> {
 #[tauri::command]
 async fn db_cancel(session: u32) -> Result<(), String> {
     db::cancel(session).await
+}
+
+#[tauri::command]
+async fn db_schema(session: u32) -> Result<opspilot_core_db::schema::Schema, String> {
+    db::schema(session).await
 }
 
 #[tauri::command]

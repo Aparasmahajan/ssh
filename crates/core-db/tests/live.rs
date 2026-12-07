@@ -301,3 +301,84 @@ async fn mysql_parked_cancel_spares_the_next_query() {
     .await;
     parked_cancel_spares_the_next_query(Engine::Mysql, "select * from big").await;
 }
+
+/// The schema browser's catalog read, against the real server: tables in the
+/// default schema, a view, a table in another schema, and columns in order.
+/// Then a parked query holding the connection: the read reports "busy"
+/// instead of cancelling the user's result.
+async fn schema_reads_the_catalog(engine: Engine, setup: &[&str], other: Option<(&str, &str)>) {
+    let s = Session::open(target(engine)).await.unwrap();
+    for sql in setup {
+        exec(&s, sql).await;
+    }
+    let sc = s.schema().await.unwrap();
+    let find = |schema: &str, name: &str| {
+        sc.tables
+            .iter()
+            .find(|t| t.schema == schema && t.name == name)
+            .unwrap_or_else(|| panic!("{engine:?}: no {schema}.{name} in {:?}", sc.tables.iter().map(|t| format!("{}.{}", t.schema, t.name)).collect::<Vec<_>>()))
+    };
+    let d = sc.default_schema.clone();
+    let people = find(&d, "schema_people");
+    assert_eq!(people.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["id", "full_name", "born"], "{engine:?}");
+    assert!(!people.view);
+    assert!(find(&d, "schema_adults").view, "{engine:?}: the view is a view");
+    if let Some((schema, table)) = other {
+        find(schema, table);
+    }
+    assert!(!sc.truncated);
+
+    // A cursor parked after its first chunk holds the connection.
+    let q = s.run("select * from big".into());
+    for _ in 0..200 {
+        if q.is_parked() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(q.is_parked(), "{engine:?}: never parked");
+    let e = s.schema().await.unwrap_err();
+    assert!(e.contains("busy"), "{engine:?}: {e}");
+    assert!(!q.is_cancelled(), "{engine:?}: the user's result was cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the postgres test container"]
+async fn postgres_schema() {
+    schema_reads_the_catalog(
+        Engine::Postgres,
+        &[
+            "drop table if exists big",
+            "create table big(id int)",
+            "insert into big select generate_series(1, 5000)",
+            "drop view if exists schema_adults",
+            "drop table if exists schema_people",
+            "create table schema_people(id serial primary key, full_name text not null, born date)",
+            "create view schema_adults as select id, full_name from schema_people",
+            "create schema if not exists schema_audit",
+            "create table if not exists schema_audit.events(at timestamptz, what text)",
+        ],
+        Some(("schema_audit", "events")),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the mysql test container"]
+async fn mysql_schema() {
+    schema_reads_the_catalog(
+        Engine::Mysql,
+        &[
+            "drop table if exists big",
+            "set session cte_max_recursion_depth = 10000",
+            "create table big(id int)",
+            "insert into big with recursive g(n) as (select 1 union all select n + 1 from g where n < 5000) select n from g",
+            "drop view if exists schema_adults",
+            "drop table if exists schema_people",
+            "create table schema_people(id int primary key auto_increment, full_name varchar(200) not null, born date)",
+            "create view schema_adults as select id, full_name from schema_people",
+        ],
+        None,
+    )
+    .await;
+}
