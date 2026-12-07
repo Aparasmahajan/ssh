@@ -87,4 +87,14 @@ export const CHORD = {
   closeTab: "w",
   copy: "c",
   paste: "v",
+  /** Find in page. Plain Ctrl+F works too, outside a terminal (FindBar). */
+  find: "f",
 } as const;
+
+/**
+ * Is this event target inside a terminal surface? There, Ctrl+letter belongs
+ * to the shell (Ctrl+F is forward-char), so only the app chord form applies.
+ */
+export function inTerminal(target: EventTarget | null): boolean {
+  return typeof Element !== "undefined" && target instanceof Element && target.closest('[aria-label="Terminal"]') !== null;
+}

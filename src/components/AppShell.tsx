@@ -5,7 +5,7 @@ import { useLayout, type ModuleId } from "@/state/layout";
  *  result, a selected row) — kept mounted after first use. */
 const KEEP_MOUNTED: readonly ModuleId[] = ["docker", "databases", "kubernetes", "logs"];
 import { useSessions } from "@/state/sessions";
-import { CHORD, isAppChord } from "@/lib/platform";
+import { CHORD, inTerminal, isAppChord } from "@/lib/platform";
 import { isFontZoomKey, useSettings } from "@/state/settings";
 import { IS_DESKTOP } from "@/lib/runtime";
 import type { ConnectionInfo } from "@/lib/remote";
@@ -38,6 +38,8 @@ import { VaultPanel } from "./VaultPanel";
 import { DockerPanel } from "./DockerPanel";
 import { DatabasesPanel } from "./DatabasesPanel";
 import { LogsPanel } from "./LogsPanel";
+import { FindBar } from "./FindBar";
+import { useFind } from "@/state/find";
 import { KubernetesPanel } from "./KubernetesPanel";
 import { PaneTree } from "./PaneTree";
 import { usePanes } from "@/state/panes";
@@ -203,6 +205,9 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
       case "vault":
         setVaultOpen(true);
         break;
+      case "find":
+        useFind.getState().show();
+        break;
       case "font": {
         const st = useSettings.getState();
         if (a.delta === "reset") st.resetFont();
@@ -331,6 +336,7 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
 
       {vaultOpen && <VaultPanel onClose={() => setVaultOpen(false)} />}
 
+      <FindBar />
 
       {/* Mounted once and toggled, per §0.7's "must open in under 30ms. Mount it
           once, hidden... Do not mount on demand." */}
@@ -421,6 +427,3 @@ function useShellKeybindings(togglePalette: () => void) {
   }, [togglePalette]);
 }
 
-function inTerminal(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest('[aria-label="Terminal"]') !== null;
-}

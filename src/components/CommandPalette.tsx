@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fuzzyMatch, type Range } from "@/lib/fuzzy";
 import { boost, recent, recordUse } from "@/lib/frecency";
 import type { StoredHost } from "@/lib/workspace";
+import { CHORD, chordHint } from "@/lib/platform";
 
 /**
  * The command palette — UI_BUILD_GUIDE §0.7, "the primary navigation".
@@ -31,7 +32,8 @@ export type PaletteAction =
   | { kind: "edit-host"; host: StoredHost }
   | { kind: "module"; module: string }
   | { kind: "font"; delta: number | "reset" }
-  | { kind: "vault" };
+  | { kind: "vault" }
+  | { kind: "find" };
 
 interface Item {
   id: string;
@@ -154,6 +156,14 @@ export function CommandPalette({
         detail: "secrets passwords credentials unlock master password",
         isAction: true,
         action: { kind: "vault" },
+      },
+      {
+        id: "act:find",
+        group: "actions",
+        label: "Find in page",
+        detail: `search the text on screen · ${chordHint(CHORD.find)}`,
+        isAction: true,
+        action: { kind: "find" },
       },
       {
         id: "act:font-in",
