@@ -13,11 +13,13 @@
 pub mod agent;
 pub mod forward;
 pub mod hostkey;
+pub mod interactive;
 pub mod sftp;
 pub mod transport;
 
 pub use forward::{Forward, ForwardKind, ForwardStats};
 pub use hostkey::{HostKeyPolicy, Verdict};
+pub use interactive::{AuthRound, Prompter, Question};
 pub use sftp::{Entry, EntryKind, Sftp};
 pub use agent::AgentStatus;
 /// Re-exported so the transfer engine names exactly these types, with the

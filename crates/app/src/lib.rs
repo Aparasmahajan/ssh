@@ -11,6 +11,7 @@ pub mod forwards;
 pub mod gpu_term;
 pub mod k8s;
 pub mod keys;
+pub mod auth_prompt;
 #[cfg(all(target_os = "linux", feature = "latency-probe"))]
 pub(crate) mod latency_probe;
 pub mod localfs;
@@ -89,6 +90,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         k8s_logs,
         list_shells,
         ssh_connect,
+        ssh_auth_answer,
         ssh_agent_status,
         ssh_disconnect,
         ssh_connections,
@@ -557,11 +559,19 @@ async fn k8s_logs(
 
 /// Connect, or reuse the existing transport for this exact identity (§8.1).
 #[tauri::command]
-async fn ssh_connect(request: remote::ConnectRequest) -> Result<remote::ConnectionInfo, String> {
-    blocking(move || {
-        remote::connect(request)
-    })
-    .await
+async fn ssh_connect(app: tauri::AppHandle, request: remote::ConnectRequest) -> Result<remote::ConnectionInfo, String> {
+    // The user is at the dialog that started this, so a server's questions
+    // (a one-time code) can be put to them (auth_prompt).
+    let prompter: std::sync::Arc<dyn opspilot_core_ssh::Prompter> =
+        std::sync::Arc::new(auth_prompt::UiPrompter { app });
+    blocking(move || remote::connect(request, Some(prompter))).await
+}
+
+/// The user's answers to a server's keyboard-interactive questions, or `None`
+/// to decline. In only: nothing comes back but whether it was still asked.
+#[tauri::command]
+fn ssh_auth_answer(id: u64, answers: Option<Vec<String>>) -> Result<(), String> {
+    auth_prompt::answer(id, answers)
 }
 
 /// Whether an SSH agent is reachable and which public keys it holds. Public

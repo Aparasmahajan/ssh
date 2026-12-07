@@ -4,12 +4,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use russh::client::{self, Handle, Msg};
+use russh::client::{self, Handle, KeyboardInteractiveAuthResponse, Msg};
+use russh::MethodKind;
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
 use russh::{Channel, ChannelMsg, Disconnect};
 use tokio::sync::{mpsc, watch};
 
 use crate::agent;
+use crate::interactive::{self, Answer, AuthRound, Prompter, Question};
 use crate::hostkey::{self, HostKeyPolicy, Verdict};
 
 /// A connection the server opened back to us for a remote (`-R`) forward.
@@ -92,7 +94,7 @@ pub struct Endpoint {
     pub identity: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum AuthMethod {
     Password(String),
     /// An OpenSSH private key file, optionally encrypted.
@@ -109,6 +111,51 @@ pub enum AuthMethod {
     /// Carries no secret: the private key never leaves the agent. OpsPilot sends
     /// the signature request and the agent signs it.
     Agent,
+    /// Questions from the server that only the user can answer: a one-time
+    /// code, a Duo push, a password the server asks for its own way
+    /// (keyboard-interactive, `crate::interactive`).
+    ///
+    /// Keyboard-interactive is tried whenever the server offers it and there
+    /// is a password or this to answer with. Leave this out where nobody may
+    /// be asked: §8.2's speculative connect "never speculatively connects when
+    /// auth would prompt the user".
+    Interactive(Arc<dyn Prompter>),
+}
+
+/// Written out so a secret can never reach a log line or a panic message
+/// (§12.3: "Write manual `Debug` impls printing `<redacted>`").
+impl std::fmt::Debug for AuthMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthMethod::Password(_) => f.write_str("Password(<redacted>)"),
+            AuthMethod::PrivateKey { path, passphrase } => f
+                .debug_struct("PrivateKey")
+                .field("path", path)
+                .field("passphrase", &passphrase.as_ref().map(|_| "<redacted>"))
+                .finish(),
+            AuthMethod::Agent => f.write_str("Agent"),
+            AuthMethod::Interactive(_) => f.write_str("Interactive"),
+        }
+    }
+}
+
+/// One attempt in the order [`Transport::authenticate`] tries them.
+enum Step<'a> {
+    Key(&'a PathBuf, Option<&'a str>),
+    Agent,
+    KeyboardInteractive,
+    Password(&'a str),
+}
+
+impl Step<'_> {
+    /// The SSH method name, to compare with what the server says it accepts.
+    fn kind(&self) -> MethodKind {
+        match self {
+            Step::Key(..) | Step::Agent => MethodKind::PublicKey,
+            Step::KeyboardInteractive => MethodKind::KeyboardInteractive,
+            Step::Password(_) => MethodKind::Password,
+        }
+    }
 }
 
 /// Client-side handler. Its only job is the host key check, and getting that
@@ -135,6 +182,14 @@ struct ClientHandler {
     /// handler cannot do the work itself — it has no access to the forward's
     /// target — so it hands the channel to whoever registered for that port.
     forwarded: Arc<Mutex<HashMap<u16, mpsc::Sender<ForwardedConnection>>>>,
+}
+
+/// How a keyboard-interactive exchange ended, short of an error.
+enum KbdOutcome {
+    In,
+    /// Rejected, with what the server accepts next (when it said) and why,
+    /// for the message.
+    Rejected(Option<russh::client::AuthResult>, String),
 }
 
 /// What the two ends agreed on during key exchange.
@@ -361,21 +416,62 @@ impl Transport {
         })
     }
 
+    /// Try each method until one gets in.
+    ///
+    /// Order: the configured key, then the agent (as given), then
+    /// keyboard-interactive, then the password. That is OpenSSH's own
+    /// preference, and it puts the methods that need nobody first.
+    ///
+    /// After every rejection the server says which methods may continue, and a
+    /// method it did not list is skipped rather than tried: each attempt counts
+    /// against its MaxAuthTries (6 by default). A *partial* success (the key
+    /// was right, now a code) is just a rejection that lists what is left, so
+    /// the same loop carries on to keyboard-interactive.
     async fn authenticate(
         handle: &mut Handle<ClientHandler>,
         endpoint: &Endpoint,
         auth: &[AuthMethod],
     ) -> Result<(), SshError> {
-        let mut last = String::from("no authentication methods were offered");
+        let password = auth.iter().find_map(|m| match m {
+            AuthMethod::Password(p) => Some(p.as_str()),
+            _ => None,
+        });
+        let prompter = auth.iter().find_map(|m| match m {
+            AuthMethod::Interactive(p) => Some(p.as_ref()),
+            _ => None,
+        });
 
-        for method in auth {
-            let result = match method {
-                AuthMethod::Password(p) => handle
-                    .authenticate_password(&endpoint.user, p.clone())
-                    .await
-                    .map_err(|e| SshError::Auth(e.to_string()))?,
-                AuthMethod::PrivateKey { path, passphrase } => {
-                    let key = load_secret_key(path, passphrase.as_deref())
+        let mut steps: Vec<Step> = auth
+            .iter()
+            .filter_map(|m| match m {
+                AuthMethod::PrivateKey { path, passphrase } => Some(Step::Key(path, passphrase.as_deref())),
+                AuthMethod::Agent => Some(Step::Agent),
+                _ => None,
+            })
+            .collect();
+        if password.is_some() || prompter.is_some() {
+            steps.push(Step::KeyboardInteractive);
+        }
+        if let Some(p) = password {
+            steps.push(Step::Password(p));
+        }
+
+        let mut last = String::from("no authentication methods were offered");
+        // What the server accepts next; unknown until it first says.
+        let mut accepts: Option<Vec<MethodKind>> = None;
+        let mut partial = false;
+        // Questions nobody here could answer, for the message.
+        let mut asked: Option<String> = None;
+
+        for step in &steps {
+            if let Some(a) = &accepts {
+                if !a.contains(&step.kind()) {
+                    continue;
+                }
+            }
+            let rejected = match step {
+                Step::Key(path, passphrase) => {
+                    let key = load_secret_key(path, *passphrase)
                         .map_err(|e| SshError::Auth(format!("{}: {e}", path.display())))?;
                     // Let the server pick the RSA hash; ed25519 ignores it.
                     let best = handle
@@ -383,15 +479,17 @@ impl Transport {
                         .await
                         .map_err(|e| SshError::Auth(e.to_string()))?
                         .flatten();
-                    handle
+                    let r = handle
                         .authenticate_publickey(
                             &endpoint.user,
                             PrivateKeyWithHashAlg::new(Arc::new(key), best),
                         )
                         .await
-                        .map_err(|e| SshError::Auth(e.to_string()))?
+                        .map_err(|e| SshError::Auth(e.to_string()))?;
+                    last = format!("key rejected: {}", path.display());
+                    r
                 }
-                AuthMethod::Agent => match agent::authenticate(handle, &endpoint.user).await {
+                Step::Agent => match agent::authenticate(handle, &endpoint.user).await {
                     Ok(true) => return Ok(()),
                     Ok(false) => {
                         last = "the agent's keys were all rejected".into();
@@ -405,20 +503,124 @@ impl Transport {
                         continue;
                     }
                 },
-            };
-
-            if result.success() {
-                return Ok(());
-            }
-            last = match method {
-                AuthMethod::Password(_) => "password rejected".into(),
-                AuthMethod::PrivateKey { path, .. } => {
-                    format!("key rejected: {}", path.display())
+                Step::Password(p) => {
+                    let r = handle
+                        .authenticate_password(&endpoint.user, p.to_string())
+                        .await
+                        .map_err(|e| SshError::Auth(e.to_string()))?;
+                    last = "password rejected".into();
+                    r
                 }
-                AuthMethod::Agent => last,
+                Step::KeyboardInteractive => {
+                    match Self::keyboard_interactive(handle, endpoint, password, prompter).await? {
+                        KbdOutcome::In => return Ok(()),
+                        KbdOutcome::Rejected(r, why) => {
+                            if why.starts_with("the server asks") {
+                                asked = Some(why.clone());
+                            }
+                            last = why;
+                            match r {
+                                Some(r) => r,
+                                None => continue,
+                            }
+                        }
+                    }
+                }
             };
+            match rejected {
+                russh::client::AuthResult::Success => return Ok(()),
+                russh::client::AuthResult::Failure { remaining_methods, partial_success } => {
+                    if partial_success {
+                        partial = true;
+                    }
+                    accepts = Some(remaining_methods.to_vec());
+                }
+            }
+        }
+
+        if partial {
+            // The server took part of it and wants more than OpsPilot has. Say
+            // what, or "key rejected" sends the user after a key that worked.
+            let wants: Vec<&str> = accepts.iter().flatten().map(<&str>::from).collect();
+            last = format!("the server accepted part of the login and still wants: {}", wants.join(", "));
+            if let Some(a) = asked {
+                last = format!("{last} ({a})");
+            }
         }
         Err(SshError::Auth(last))
+    }
+
+    /// One keyboard-interactive exchange, all rounds of it.
+    async fn keyboard_interactive(
+        handle: &mut Handle<ClientHandler>,
+        endpoint: &Endpoint,
+        password: Option<&str>,
+        prompter: Option<&dyn Prompter>,
+    ) -> Result<KbdOutcome, SshError> {
+        let err = |e: russh::Error| SshError::Auth(e.to_string());
+        let mut reply = handle
+            .authenticate_keyboard_interactive_start(&endpoint.user, None)
+            .await
+            .map_err(err)?;
+        let mut password_used = false;
+        let mut why = String::from("keyboard-interactive rejected");
+
+        for _ in 0..=interactive::MAX_ROUNDS {
+            let (name, instructions, prompts) = match reply {
+                KeyboardInteractiveAuthResponse::Success => return Ok(KbdOutcome::In),
+                KeyboardInteractiveAuthResponse::Failure { remaining_methods, partial_success } => {
+                    if password_used {
+                        why = "password rejected".into();
+                    }
+                    return Ok(KbdOutcome::Rejected(
+                        Some(russh::client::AuthResult::Failure { remaining_methods, partial_success }),
+                        why,
+                    ));
+                }
+                KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
+                    (name, instructions, prompts)
+                }
+            };
+            let questions: Vec<Question> =
+                prompts.into_iter().map(|p| Question { text: p.prompt, echo: p.echo }).collect();
+
+            let answers = match interactive::decide(&questions, password, password_used, prompter.is_some()) {
+                Answer::Auto(a) => {
+                    password_used |= !a.is_empty();
+                    a
+                }
+                Answer::Ask => {
+                    let n = questions.len();
+                    let round = AuthRound {
+                        host: endpoint.host.clone(),
+                        port: endpoint.port,
+                        user: endpoint.user.clone(),
+                        name,
+                        instructions,
+                        prompts: questions,
+                    };
+                    let Some(p) = prompter else { unreachable!("decide only asks when it can") };
+                    match p.answer(round).await {
+                        Some(a) if a.len() == n => a,
+                        Some(_) => return Err(SshError::Auth("wrong number of answers".into())),
+                        None => return Err(SshError::Auth("cancelled".into())),
+                    }
+                }
+                Answer::Nobody(asked) => {
+                    // Abandoning the exchange is allowed: the next method's
+                    // request starts over (RFC 4256 §3.4).
+                    return Ok(KbdOutcome::Rejected(None, format!("the server asks for {asked}")));
+                }
+            };
+            reply = handle
+                .authenticate_keyboard_interactive_respond(answers)
+                .await
+                .map_err(err)?;
+        }
+        Err(SshError::Auth(format!(
+            "the server asked more than {} rounds of questions",
+            interactive::MAX_ROUNDS
+        )))
     }
 
     pub fn endpoint(&self) -> &Endpoint {

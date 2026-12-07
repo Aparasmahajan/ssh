@@ -43,7 +43,7 @@ fn a_session_through_a_jump_host_works_end_to_end() {
         },
         host_key_policy: Some("accept-new".into()),
         jump: Some(format!("{}@127.0.0.1:{}", sshd.user, sshd.port)),
-    })
+    }, None)
     .unwrap_or_else(|e| panic!("connect through the jump host failed: {e}\nsshd log:\n{}", sshd.log()));
     assert!(info.key.contains('^'), "pooled as a direct connection: {}", info.key);
 

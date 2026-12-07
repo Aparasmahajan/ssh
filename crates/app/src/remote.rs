@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use opspilot_core_ssh::hostkey::HostKeyPolicy;
 use opspilot_core_ssh::transport::{AuthMethod, Endpoint, SshError, Timeouts, Transport};
-use opspilot_core_ssh::{Entry, EntryKind};
+use opspilot_core_ssh::{Entry, EntryKind, Prompter};
 use serde::{Deserialize, Serialize};
 
 /// The async runtime for network I/O.
@@ -191,7 +191,9 @@ fn key_of(e: &Endpoint) -> ConnectionKey {
     format!("{}@{}:{}#{}", e.user, e.host, e.port, e.identity)
 }
 
-/// What the bastion is offered: key and agent only. The target's password
+/// What the bastion is offered: key, agent, and the user's own answers to the
+/// bastion's questions (its MFA, or its password asked for by the bastion
+/// itself, which the prompt labels as the bastion's). The target's password
 /// is never sent to a different host, as OpenSSH's ProxyJump does not.
 fn bastion_methods(methods: &[AuthMethod]) -> Vec<AuthMethod> {
     methods.iter().filter(|m| !matches!(m, AuthMethod::Password(_))).cloned().collect()
@@ -228,7 +230,11 @@ fn pool() -> &'static Pool {
 }
 
 /// Connect, or return the existing transport for this exact identity.
-pub fn connect(req: ConnectRequest) -> Result<ConnectionInfo, String> {
+///
+/// `prompter` answers questions only the user can (keyboard-interactive: a
+/// one-time code, a password the server asks for itself). `None` where
+/// nobody may be asked.
+pub fn connect(req: ConnectRequest, prompter: Option<Arc<dyn Prompter>>) -> Result<ConnectionInfo, String> {
     let endpoint = req.endpoint();
     let jump = parse_jump(req.jump.as_deref().unwrap_or(""), &req.user)?.map(|(user, host, port)| Endpoint {
         host,
@@ -246,9 +252,12 @@ pub fn connect(req: ConnectRequest) -> Result<ConnectionInfo, String> {
         }
     }
 
-    let methods = req.methods()?;
+    let mut methods = req.methods()?;
     if methods.is_empty() {
         return Err("no authentication method supplied (key, SSH agent or password)".into());
+    }
+    if let Some(p) = prompter {
+        methods.push(AuthMethod::Interactive(p));
     }
     let policy = req.policy();
 
@@ -257,7 +266,7 @@ pub fn connect(req: ConnectRequest) -> Result<ConnectionInfo, String> {
         Some(j) => {
             let jump_methods = bastion_methods(&methods);
             if jump_methods.is_empty() {
-                return Err("a jump host needs a key file or the SSH agent".into());
+                return Err("a jump host needs a key file, the SSH agent, or someone to answer it".into());
             }
             let (jh, jp) = (j.host.clone(), j.port);
             runtime().block_on(async {

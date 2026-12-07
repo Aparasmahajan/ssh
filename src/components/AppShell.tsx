@@ -39,6 +39,7 @@ import { DockerPanel } from "./DockerPanel";
 import { DatabasesPanel } from "./DatabasesPanel";
 import { LogsPanel } from "./LogsPanel";
 import { FindBar } from "./FindBar";
+import { AuthPrompt } from "./AuthPrompt";
 import { useFind } from "@/state/find";
 import { KubernetesPanel } from "./KubernetesPanel";
 import { PaneTree } from "./PaneTree";
@@ -337,6 +338,9 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
       {vaultOpen && <VaultPanel onClose={() => setVaultOpen(false)} />}
 
       <FindBar />
+
+      {/* Above the connect dialog: a server asks while it waits. */}
+      <AuthPrompt />
 
       {/* Mounted once and toggled, per §0.7's "must open in under 30ms. Mount it
           once, hidden... Do not mount on demand." */}
