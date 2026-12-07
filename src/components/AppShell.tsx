@@ -249,7 +249,7 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
   /** The Home tab's page (the kept-mounted module panels are rendered apart). */
   const page = () => {
     if (activeModule === "transfers") return <ForwardsPage hosts={stored} onSaveHost={saveForwardHost} connectHost={connectHost} />;
-    if (activeModule === "keychain") return <KeychainPage hosts={stored} onEditHost={editHost} />;
+    if (activeModule === "keychain") return <KeychainPage hosts={stored} onEditHost={editHost} connectHost={connectHost} />;
     if (activeModule === "snippets") return <SnippetsPage />;
     if (activeModule === "knownhosts") return <KnownHostsPage />;
     // Always via the connect dialog: a stored host holds no password, and a

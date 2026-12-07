@@ -133,6 +133,10 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         host_upsert,
         host_delete,
         keys_list,
+        key_generate,
+        key_import,
+        key_public,
+        key_authorize,
         forward_start,
         forward_stop,
         forward_list,
@@ -907,13 +911,86 @@ async fn host_delete(workspace: String, host_id: String) -> Result<Workspace, St
     .await
 }
 
-/// Private keys found on this machine. Never reads private key material.
+/// Private keys found on this machine, with the fingerprint of each one's
+/// `.pub` file. Never reads private key material.
 #[tauri::command]
 async fn keys_list() -> Result<Vec<keystore::KeyInfo>, String> {
+    blocking(move || Ok(keystore::discover().into_iter().map(with_fingerprint).collect())).await
+}
+
+fn with_fingerprint(mut k: keystore::KeyInfo) -> keystore::KeyInfo {
+    if k.fingerprint.is_none() && k.has_public {
+        let pub_path = format!("{}.pub", opspilot_core_store::paths::resolve(&k.path));
+        k.fingerprint = std::fs::read_to_string(pub_path)
+            .ok()
+            .and_then(|t| opspilot_core_ssh::keygen::public_fingerprint(&t));
+    }
+    k
+}
+
+/// Write a new pair as `<key dir>/<name>` and `.pub`, and list it.
+fn write_key(name: &str, key: &opspilot_core_ssh::keygen::NewKey) -> Result<keystore::KeyInfo, String> {
+    let dir = keystore::key_dir().ok_or("no home directory to put ~/.ssh in")?;
+    let path = opspilot_core_ssh::keygen::write_pair(&dir, name, key)?;
+    keystore::inspect(&path)
+        .map(with_fingerprint)
+        .ok_or_else(|| format!("{} was written but cannot be read back", path.display()))
+}
+
+/// Generate a key pair into `~/.ssh`. The passphrase comes in and nothing
+/// secret goes out: the result is the same listing `keys_list` gives.
+#[tauri::command]
+async fn key_generate(name: String, kind: String, comment: String, passphrase: Option<String>) -> Result<keystore::KeyInfo, String> {
+    use opspilot_core_ssh::keygen;
     blocking(move || {
-        Ok({
-        keystore::discover()
-        })
+        let passphrase = passphrase.map(zeroize::Zeroizing::new);
+        // Refuse a taken name before spending a second on RSA.
+        keygen::check_name(&name)?;
+        let key = keygen::generate(keygen::KeyKind::parse(&kind)?, &comment, passphrase.as_deref().map(String::as_str))?;
+        write_key(&name, &key)
+    })
+    .await
+}
+
+/// Import a pasted or loaded private key into `~/.ssh` (see `keygen::import`).
+#[tauri::command]
+async fn key_import(name: String, text: String, passphrase: Option<String>) -> Result<keystore::KeyInfo, String> {
+    use opspilot_core_ssh::keygen;
+    blocking(move || {
+        let text = zeroize::Zeroizing::new(text);
+        let passphrase = passphrase.map(zeroize::Zeroizing::new);
+        keygen::check_name(&name)?;
+        let key = keygen::import(&text, passphrase.as_deref().map(String::as_str), &name)?;
+        write_key(&name, &key)
+    })
+    .await
+}
+
+/// The listed key at `path`, resolved only if `keys_list` lists it, so the
+/// webview cannot point these commands at an arbitrary file.
+fn listed_key(path: &str) -> Result<std::path::PathBuf, String> {
+    keystore::discover()
+        .into_iter()
+        .find(|k| k.path == path)
+        .map(|k| std::path::PathBuf::from(opspilot_core_store::paths::resolve(&k.path)))
+        .ok_or_else(|| format!("{path} is not a listed key"))
+}
+
+/// The public key line (`ssh-ed25519 AAAA… comment`), to copy or install.
+#[tauri::command]
+async fn key_public(path: String) -> Result<String, String> {
+    blocking(move || opspilot_core_ssh::keygen::public_line(&listed_key(&path)?)).await
+}
+
+/// Add a key's public half to `authorized_keys` on a connected server.
+/// Returns "added" or "present".
+#[tauri::command]
+async fn key_authorize(connection_key: String, path: String) -> Result<String, String> {
+    blocking(move || {
+        let public = opspilot_core_ssh::keygen::public_line(&listed_key(&path)?)?;
+        let t = remote::get(&connection_key)?;
+        let added = remote::runtime().block_on(opspilot_core_ssh::keygen::authorize(&t, &public))?;
+        Ok(if added { "added" } else { "present" }.to_string())
     })
     .await
 }
@@ -1176,6 +1253,11 @@ mod tests {
             "vault_read",
             "vault_reveal",
             "vault_export",
+            // Keys: generate and import take a key in, and only public
+            // halves come out.
+            "key_private",
+            "key_read",
+            "key_export_private",
             // Same class: the clipboard routinely holds a copied password.
             // Paste is `session_paste`, which reads and writes natively.
             "clipboard_read",

@@ -224,3 +224,11 @@ export const IconTransfer = ({ size }: P) => (
     <path d="M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5" />
   </Svg>
 );
+
+/** Copy: two overlapping sheets. */
+export const IconCopy = ({ size }: P) => (
+  <Svg size={size}>
+    <rect x="5.5" y="5.5" width="8" height="8" rx="1.25" />
+    <path d="M10.5 3.25v-.5c0-.7-.55-1.25-1.25-1.25h-5.5c-.7 0-1.25.55-1.25 1.25v5.5c0 .7.55 1.25 1.25 1.25h.5" />
+  </Svg>
+);

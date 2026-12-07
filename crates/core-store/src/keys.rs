@@ -43,6 +43,16 @@ fn search_dirs() -> Vec<PathBuf> {
     v
 }
 
+/// Where new keys are written: `OPSPILOT_KEY_DIR` when set (a portable
+/// install, or a test that must not touch the real `~/.ssh`), else `~/.ssh`.
+/// Both are searched by [`discover`], so a new key lists straight away.
+pub fn key_dir() -> Option<PathBuf> {
+    match std::env::var("OPSPILOT_KEY_DIR") {
+        Ok(d) if !d.is_empty() => Some(PathBuf::from(d)),
+        _ => dirs::home_dir().map(|h| h.join(".ssh")),
+    }
+}
+
 /// Files that live in `~/.ssh` and are definitely not private keys.
 fn is_not_a_key(name: &str) -> bool {
     matches!(

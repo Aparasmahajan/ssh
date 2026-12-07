@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { keysList, type KeyInfo, type StoredHost } from "@/lib/workspace";
+import type { ConnectionInfo } from "@/lib/remote";
+import { KeyPanel, NewKeyPanel } from "./KeyPanels";
 import {
   refId,
   vaultAudit,
@@ -41,8 +43,8 @@ import {
 /**
  * Keychain, as Termius lays it out: everything you log in with, on one page.
  *
- *   Keys        private keys found in ~/.ssh (read-only: what they are and
- *               which hosts use them)
+ *   Keys        key pairs in ~/.ssh: generate or import one, copy its public
+ *               half, install it on a server, see which hosts use it
  *   Passwords   the encrypted vault (CLAUDE.md §12.3): create, unlock, add
  *               or replace, delete. Ids only — no command returns a secret
  *               (§18.14), so there is no reveal button anywhere.
@@ -55,17 +57,27 @@ import {
 
 type Panel =
   | { kind: "key"; key: KeyInfo }
+  | { kind: "newkey" }
   | { kind: "secret"; id: string | null }
   | { kind: "vault" }
   | null;
 
-export function KeychainPage({ hosts, onEditHost }: { hosts: readonly StoredHost[]; onEditHost: (h: StoredHost) => void }) {
+export function KeychainPage({
+  hosts,
+  onEditHost,
+  connectHost,
+}: {
+  hosts: readonly StoredHost[];
+  onEditHost: (h: StoredHost) => void;
+  connectHost: (h: StoredHost) => Promise<ConnectionInfo | null>;
+}) {
   const [query, setQuery] = useState("");
   const [keys, setKeys] = useState<KeyInfo[]>([]);
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [ids, setIds] = useState<string[]>([]);
   const [panel, setPanel] = useState<Panel>(null);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -119,6 +131,9 @@ export function KeychainPage({ hosts, onEditHost }: { hosts: readonly StoredHost
       <Page>
         <SearchBar value={query} onChange={setQuery} placeholder="Search keys, passwords and identities…" />
         <Toolbar>
+          <ToolbarButton primary onClick={() => setPanel({ kind: "newkey" })}>
+            <IconPlus /> Key
+          </ToolbarButton>
           <ToolbarButton primary onClick={() => setPanel({ kind: "secret", id: null })} disabled={!unlocked} title={unlocked ? undefined : "Unlock the vault first"}>
             <IconPlus /> Password
           </ToolbarButton>
@@ -145,11 +160,24 @@ export function KeychainPage({ hosts, onEditHost }: { hosts: readonly StoredHost
             </button>
           </p>
         )}
+        {note && (
+          <p className="num mx-6 mb-3 rounded border-hairline border-warn-500 p-2 text-micro text-warn-500">
+            {note}{" "}
+            <button type="button" className="ml-2 text-text-lo hover:text-text-hi" onClick={() => setNote(null)}>
+              dismiss
+            </button>
+          </p>
+        )}
         <Body>
           <Section title="Keys" count={keys.length}>
             {keys.length === 0 ? (
-              <EmptyState icon={<IconKey size={22} />} title="No keys found">
-                Private keys in <span className="num text-text-hi">~/.ssh</span> show up here, and in the key picker of every host.
+              <EmptyState
+                icon={<IconKey size={22} />}
+                title="No keys yet"
+                action={<PrimaryButton onClick={() => setPanel({ kind: "newkey" })}>New key</PrimaryButton>}
+              >
+                Generate a key or import one. Keys in <span className="num text-text-hi">~/.ssh</span> show up here, and in the key picker of
+                every host.
               </EmptyState>
             ) : (
               <CardGrid>
@@ -242,7 +270,28 @@ export function KeychainPage({ hosts, onEditHost }: { hosts: readonly StoredHost
         </Body>
       </Page>
 
-      {panel?.kind === "key" && <KeyPanel k={panel.key} hosts={usedBy.byKey.get(panel.key.path) ?? []} onClose={() => setPanel(null)} onEditHost={onEditHost} />}
+      {panel?.kind === "key" && (
+        <KeyPanel
+          k={panel.key}
+          usedBy={usedBy.byKey.get(panel.key.path) ?? []}
+          hosts={hosts}
+          onClose={() => setPanel(null)}
+          onEditHost={onEditHost}
+          connectHost={connectHost}
+        />
+      )}
+      {panel?.kind === "newkey" && (
+        <NewKeyPanel
+          taken={keys.map((k) => k.name)}
+          unlocked={unlocked}
+          onClose={() => setPanel(null)}
+          onCreated={(k, n) => {
+            setNote(n);
+            setPanel({ kind: "key", key: k });
+            void refresh();
+          }}
+        />
+      )}
       {panel?.kind === "secret" && (
         <SecretPanel
           id={panel.id}
@@ -295,37 +344,6 @@ function UnlockCard({ onUnlocked }: { onUnlocked: () => void }) {
       </div>
       {error && <p className="num text-small text-red-500">{error}</p>}
     </div>
-  );
-}
-
-function KeyPanel({ k, hosts, onClose, onEditHost }: { k: KeyInfo; hosts: StoredHost[]; onClose: () => void; onEditHost: (h: StoredHost) => void }) {
-  return (
-    <SidePanel title={k.name} onClose={onClose}>
-      <PanelCard title="Key">
-        <Fact label="Type">{k.algorithm}</Fact>
-        <Fact label="Fingerprint">{k.fingerprint ?? "(no public key to read)"}</Fact>
-        <Fact label="Comment">{k.comment || "—"}</Fact>
-        <Fact label="Passphrase">{k.encrypted ? "yes" : "no"}</Fact>
-        <Fact label="Public key">{k.has_public ? `${k.path}.pub` : "missing"}</Fact>
-        <Fact label="File">{k.path}</Fact>
-      </PanelCard>
-      <PanelCard title="Used by">
-        {hosts.length === 0 ? (
-          <p className="text-small text-text-lo">No saved host uses this key. Pick it in a host’s Login section.</p>
-        ) : (
-          hosts.map((h) => (
-            <button key={h.id} type="button" onClick={() => onEditHost(h)} className="flex h-9 items-center gap-2 rounded px-2 text-left text-small text-text-hi hover:bg-chassis-700">
-              <IconServer size={14} />
-              <span className="truncate">{h.name}</span>
-              <span className="num ml-auto text-micro text-text-lo">{h.address}</span>
-            </button>
-          ))
-        )}
-      </PanelCard>
-      <p className="text-micro text-text-lo">
-        Keys are read from <span className="num">~/.ssh</span> and never copied into OpsPilot’s config, so the same key works in OpenSSH.
-      </p>
-    </SidePanel>
   );
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { forwardList, forwardStart, forwardStop, type ForwardStatus, type StoredForward, type StoredForwardKind, type StoredHost } from "@/lib/workspace";
-import { humanSize, sshConnections, type ConnectionInfo } from "@/lib/remote";
+import { humanSize, type ConnectionInfo } from "@/lib/remote";
+import { openConnectionOf } from "@/lib/hostConnection";
 import { Switch } from "./controls";
 import { IconPlay, IconPlus, IconStop, IconTunnel } from "./icons";
 import {
@@ -99,12 +100,7 @@ export function ForwardsPage({
   );
 
   /** A live connection to `h`, connecting through the dialog if there is none. */
-  const connectionFor = async (h: StoredHost): Promise<ConnectionInfo | null> => {
-    const open = await sshConnections().catch(() => [] as ConnectionInfo[]);
-    const names = h.identities.map((i) => i.name);
-    const found = open.find((c) => c.host === h.address && c.port === h.port && names.includes(c.identity));
-    return found ?? connectHost(h);
-  };
+  const connectionFor = async (h: StoredHost): Promise<ConnectionInfo | null> => (await openConnectionOf(h)) ?? connectHost(h);
 
   const start = async ({ host, f }: Rule) => {
     setError(null);

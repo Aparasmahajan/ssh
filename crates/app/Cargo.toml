@@ -31,6 +31,9 @@ opspilot-core-db = { path = "../core-db" }
 # already in the binary (kube, tauri); named here for query and form encoding.
 opspilot-core-http = { path = "../core-http" }
 url = "2"
+# Wipes a pasted private key and passphrase once key_import / key_generate
+# are done with them. Already linked (core-store, russh).
+zeroize = "1"
 opspilot-core-kube = { path = "../core-kube" }
 # Only for the `kube::Client` type held in the per-context cache; the version
 # and features are set in core-kube.

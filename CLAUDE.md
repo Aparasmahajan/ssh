@@ -962,3 +962,24 @@ Rules that came with it:
 - A render error in one module panel used to blank the whole window, terminals
   included. Panels are wrapped in `PanelBoundary` (ModuleKit), which also puts
   the message on screen, where a webview with no console can be debugged.
+
+### 18.28 Keys: what the formats hide, and testing ssh-copy-id safely
+
+- **Generate keys in-process, not with `ssh-keygen`.** Its passphrase goes
+  on the command line (`-N`), where `ps` shows it to every local user. `ssh-key`
+  is already linked through russh (`core-ssh/src/keygen.rs`).
+- **An encrypted OpenSSH key hides its comment.** The comment is inside the
+  encrypted section, so the public half read without the passphrase has none.
+  Compare keys by type and blob, never by the whole line.
+- **russh's `decode_secret_key(text, Some(p))` fails on an unencrypted
+  PKCS#8 key**: it reads the passphrase as "this is encrypted". Pass it only
+  when the input is encrypted. Its PKCS#8 reader also cannot read back the
+  Ed25519 PKCS#8 its own encoder writes.
+- **Never overwrite a key file.** `create_new` and a pre-check still race;
+  write a temp file, then `hard_link` it into place, which fails if the target
+  exists.
+- **Test "install on server" against a real sshd without touching the real
+  `~/.ssh`:** `SetEnv HOME=<scratch>` in the test sshd_config overrides HOME
+  for the session, and `AuthorizedKeysFile` can list the scratch file too, so
+  logging in with the installed key proves it end to end. Diff the real
+  `~/.ssh` before and after.

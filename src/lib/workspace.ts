@@ -74,6 +74,28 @@ export const hostDelete = (workspace: string, hostId: string) =>
   invoke<Workspace>("host_delete", { workspace, hostId });
 export const keysList = () => invoke<KeyInfo[]>("keys_list");
 
+/** Key types `key_generate` accepts, in the order the picker shows them. */
+export const KEY_KINDS = [
+  { id: "ed25519", label: "Ed25519", note: "Recommended. Small, fast, and OpenSSH's default." },
+  { id: "ecdsa-p256", label: "ECDSA P-256", note: "For servers or devices that do not accept Ed25519." },
+  { id: "ecdsa-p384", label: "ECDSA P-384", note: "" },
+  { id: "ecdsa-p521", label: "ECDSA P-521", note: "" },
+  { id: "rsa-3072", label: "RSA 3072", note: "For old servers that accept only RSA." },
+  { id: "rsa-4096", label: "RSA 4096", note: "Slower to generate and to use." },
+] as const;
+export type KeyKind = (typeof KEY_KINDS)[number]["id"];
+
+/**
+ * Generate or import a key into ~/.ssh. Secrets go in, and only the listing
+ * comes back: no command returns a private key (§18.14).
+ */
+export const keyGenerate = (a: { name: string; kind: KeyKind; comment: string; passphrase: string | null }) => invoke<KeyInfo>("key_generate", a);
+export const keyImport = (a: { name: string; text: string; passphrase: string | null }) => invoke<KeyInfo>("key_import", a);
+/** The public line of a listed key, `ssh-ed25519 AAAA… comment`. */
+export const keyPublic = (path: string) => invoke<string>("key_public", { path });
+/** Add a listed key to authorized_keys over an open connection. */
+export const keyAuthorize = (connectionKey: string, path: string) => invoke<"added" | "present">("key_authorize", { connectionKey, path });
+
 /**
  * A counter that moves whenever a config file changes on disk (§12.2).
  *
