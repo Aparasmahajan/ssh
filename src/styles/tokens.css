@@ -9,27 +9,36 @@
    ========================================================================== */
 
 :root {
-  /* ---- Chassis: cool graphite. Never pure black; #000 flares in dark rooms -- */
-  --chassis-900: #14171C;   /* app background */
-  --chassis-800: #1B1F26;   /* panel background */
-  --chassis-700: #252A33;   /* raised surface, active tab, selected row */
-  --rail-600:    #313846;   /* inset wells, meter tracks */
-  --bezel-500:   #3A4252;   /* hairlines, port-chip borders, dividers */
+  /* ---- Surfaces: the Termius dark navy, sampled from its window ----------
+     chrome = title/tab bar; 900 = page; 800 = sidebar, cards, panels;
+     700 = active item, search box, raised button. */
+  --chrome-950:  #141729;   /* tab bar, status bar */
+  --tab-active:  #2C2F3F;
+  --tab-idle:    #202334;
+  --chassis-900: #1D2033;   /* app / page background */
+  --chassis-800: #282B3D;   /* sidebar, cards, panels */
+  --chassis-700: #3E4257;   /* active item, search box, selected row */
+  --rail-600:    #32364A;   /* inset wells, disabled buttons, meter tracks */
+  --bezel-500:   #393C50;   /* hairlines and dividers */
+  --field-500:   #5A5E73;   /* input borders */
 
-  /* ---- Text: cool bone. Never #FFFFFF; white on graphite vibrates ---------- */
-  --text-hi:  #E8ECF2;
-  --text-mid: #9AA6B8;
-  --text-lo:  #667487;
+  /* ---- Text ---------------------------------------------------------------- */
+  --text-hi:  #FFFFFF;
+  --text-mid: #A3A6B6;
+  --text-lo:  #6D7185;
 
-  /* ---- Signal: the LED palette --------------------------------------------
-     amber = PRIMARY ACCENT (activity, selection, focus)
-     cyan  = LINK STATE ONLY. Never an action colour, or "connected"
-             stops being readable at a glance.
+  /* ---- Signal --------------------------------------------------------------
+     accent = PRIMARY ACCENT: buttons, focus, selection (Termius blue)
+     warn   = caution only: WARN lines, risky modes, degraded states
+     cyan   = LINK STATE ONLY. Never an action colour, or "connected"
+              stops being readable at a glance.
      violet = AI-originated content ONLY. Reserved. Not for symlinks,
               not for decoration. A user must never mistake generated
               output for real system output. */
-  --amber-500:  #F2A93B;
-  --amber-900:  #4A3411;   /* amber at ~12%, for chip fills */
+  --accent-500: #2091F6;
+  --accent-900: #1E3A5F;   /* accent at ~18% over the page, for fills */
+  --warn-500:   #F2A93B;
+  --warn-900:   #4A3411;
   --cyan-400:   #4FD1C5;
   --red-500:    #E5484D;
   --violet-400: #A78BFA;
@@ -43,21 +52,31 @@
   --env-test:     #A78BFA;
   --env-customer: #6B8AFD;
 
+  /* ---- Host tiles: the OS's own colour, as Termius shows it --------------- */
+  --os-default: #004878;
+  --os-ubuntu:  #E95420;
+  --os-debian:  #A80030;
+  --os-redhat:  #CC0000;
+  --os-windows: #0078D4;
+  --os-alpine:  #0D597F;
+
   /* ---- Type ---------------------------------------------------------------
      IBM Plex superfamily: designed for hardware operator interfaces,
      which is exactly the register this product is in.
      JetBrains Mono is for the terminal buffer ONLY, ligatures off. */
-  --font-sans:      "IBM Plex Sans", system-ui, sans-serif;
-  --font-condensed: "IBM Plex Sans Condensed", "IBM Plex Sans", sans-serif;
+  /* UI text in a plain humanist sans, as Termius does; Plex Mono stays for
+     data (addresses, ports, sizes) and JetBrains Mono for the terminal. */
+  --font-sans:      "Inter", "Segoe UI", "Open Sans", "Helvetica Neue", Arial, system-ui, sans-serif;
+  --font-condensed: var(--font-sans);
   --font-mono:      "IBM Plex Mono", ui-monospace, monospace;
   --font-term:      "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace;
 
   /* Line heights are ALWAYS explicit. `normal` shifts vertical rhythm
      a few px per row and density looks subtly wrong. */
-  --text-micro:      11px;  --leading-micro:   16px;  /* port chips, status rail */
-  --text-small:      12px;  --leading-small:   18px;  /* WORKHORSE: rows, cells, tabs */
-  --text-base:       13px;  --leading-base:    20px;  /* dialogs, inspector */
-  --text-large:      15px;  --leading-large:   22px;  /* module titles */
+  --text-micro:      12px;  --leading-micro:   16px;  /* chips, hints, status bar */
+  --text-small:      13px;  --leading-small:   20px;  /* WORKHORSE: rows, cells, tabs */
+  --text-base:       14px;  --leading-base:    22px;  /* dialogs, inputs, sidebar */
+  --text-large:      16px;  --leading-large:   24px;  /* page and panel titles */
   --text-display:    20px;  --leading-display: 26px;  /* command palette input */
   --text-eyebrow:     9px;  --leading-eyebrow: 12px;  /* small-caps section labels */
 
@@ -72,8 +91,8 @@
   --status-h:      28px;
   --tabstrip-h:    38px;
   --row-h-compact: 26px;
-  --radius:         3px;   /* the only radius in the system */
-  --radius-sm:      2px;   /* meter fills, progress tracks */
+  --radius:         8px;   /* cards, inputs, buttons (Termius) */
+  --radius-sm:      4px;   /* small chips, meter fills */
 
   /* ---- Motion ------------------------------------------------------------
      Nothing longer than 180ms. An ops tool that animates makes you wait. */
@@ -141,11 +160,16 @@ html, body, #root {
 
 /* Focus is always visible. Never `outline: none` without a replacement. */
 :focus-visible {
-  outline: 2px solid var(--amber-500);
+  outline: 2px solid var(--accent-500);
   outline-offset: 2px;
 }
 
 /* Desktop chrome should not feel like a web page */
-::selection { background: var(--amber-900); color: var(--amber-500); }
+::selection { background: var(--accent-900); color: var(--text-hi); }
+
+/* Find in page (FindBar, lib/find.ts): every match tinted, the current one
+   solid, as a browser does. Painted by the Highlight API, so no DOM changes. */
+::highlight(opspilot-find) { background-color: color-mix(in srgb, var(--accent-500) 38%, transparent); color: var(--text-hi); }
+::highlight(opspilot-find-current) { background-color: var(--accent-500); color: var(--chassis-900); }
 * { -webkit-user-drag: none; }
 .selectable { user-select: text; }

@@ -18,6 +18,8 @@ import {
   vaultUnlock,
   type VaultStatus,
 } from "@/lib/vault";
+import { Toggle } from "./controls";
+import { VaultGate } from "./VaultGate";
 
 /**
  * Connect to a host.
@@ -35,6 +37,10 @@ import {
  * 3. **A saved credential is sent as a reference, not a value.** When the host
  *    resolves to a `vault:` id, the password field is replaced by the reference
  *    and the plaintext never enters this component at all (CLAUDE.md 12.3).
+ *
+ * Layout: host, user and password up front; a key file, the agent, a jump
+ * host, SFTP and a named identity are yes/no switches that open their fields.
+ * The host-key policy stays a visible control (point 1), not a hidden one.
  */
 export function ConnectDialog({
   onConnected,
@@ -42,7 +48,9 @@ export function ConnectDialog({
   prefill,
   defaultSftp,
 }: {
-  onConnected: (c: ConnectionInfo, alsoSftp: boolean) => void;
+  /** `passwordRef`: the vault reference the password came from or was just
+   *  saved to, so a saved host can keep it and never ask again. */
+  onConnected: (c: ConnectionInfo, alsoSftp: boolean, passwordRef?: string) => void;
   onCancel: () => void;
   /** A saved host, so connecting is one click plus whatever secret is needed. */
   prefill?: StoredHost;
@@ -62,6 +70,10 @@ export function ConnectDialog({
   const [policy, setPolicy] = useState<HostKeyPolicy>("accept-new");
   // On unless the saved identity says otherwise, as with `ssh`.
   const [useAgent, setUseAgent] = useState(first?.use_agent ?? true);
+  // Switches: each starts on if the saved host uses it. Off means not sent.
+  const [keyOn, setKeyOn] = useState(Boolean(first?.key_path));
+  const [jumpOn, setJumpOn] = useState(Boolean(prefill?.jump_host));
+  const [identityOn, setIdentityOn] = useState((first?.name ?? "default") !== "default");
   const [agent, setAgent] = useState<AgentInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +97,9 @@ export function ConnectDialog({
   const [secretRef, setSecretRef] = useState<string | null>(savedRef);
   const [passphraseRef, setPassphraseRef] = useState<string | null>(savedPassphraseRef);
   const [masterPw, setMasterPw] = useState("");
-  const [saveToVault, setSaveToVault] = useState(false);
+  // On by default: a typed password goes to the vault, and next time it is
+  // filled in from there.
+  const [remember, setRemember] = useState(true);
 
   useEffect(() => {
     let live = true;
@@ -94,7 +108,15 @@ export function ConnectDialog({
         const s = await vaultStatus();
         if (!live) return;
         setVault(s);
-        if (s.unlocked) setVaultIds(await vaultList());
+        if (s.unlocked) {
+          const ids = await vaultList();
+          if (!live) return;
+          setVaultIds(ids);
+          // A password remembered earlier for this user@host (a quick connect,
+          // say) fills itself in.
+          const id = suggestId(first?.user ?? "", prefill?.address ?? "");
+          if (!savedRef && first?.user && prefill?.address && ids.includes(id)) setSecretRef(makeRef(id));
+        }
       } catch {
         // Having no vault is a normal state, not an error worth showing here.
       }
@@ -102,6 +124,8 @@ export function ConnectDialog({
     return () => {
       live = false;
     };
+    // Once, on open: the prefill is fixed for the dialog's lifetime.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // What the agent holds, so "use SSH agent" says whether it can do anything.
@@ -140,12 +164,16 @@ export function ConnectDialog({
       // whenever the connect throws for an unrelated reason — the exact moment
       // the user most wants not to retype it.
       let passwordRef: string | undefined;
-      if (saveToVault && password && vault?.unlocked) {
+      if (secretRef) {
+        passwordRef = secretRef;
+      } else if (remember && password) {
+        if (!vault?.unlocked) {
+          setError("Unlock or create the vault above to remember this password, or switch Remember off.");
+          return;
+        }
         const id = suggestId(user.trim(), host.trim());
         await vaultSet(id, password);
         passwordRef = makeRef(id);
-      } else if (secretRef) {
-        passwordRef = secretRef;
       }
 
       const info = await sshConnect({
@@ -157,21 +185,21 @@ export function ConnectDialog({
           // A reference wins; sending the typed value too would leave it in the
           // IPC payload for no purpose.
           password: passwordRef ? "" : password,
-          keyPath: keyPath.trim(),
-          passphrase: passphraseRef ? "" : passphrase,
+          keyPath: keyOn ? keyPath.trim() : "",
+          passphrase: keyOn && !passphraseRef ? passphrase : "",
           ...(passwordRef ? { passwordRef } : {}),
-          ...(passphraseRef ? { passphraseRef } : {}),
+          ...(keyOn && passphraseRef ? { passphraseRef } : {}),
           useAgent,
         },
         hostKeyPolicy: policy,
-        jump,
+        jump: jumpOn ? jump : "",
       });
       // Clear the secrets from component state the moment they are no longer
       // needed. Not a substitute for §12.3's zeroized broker, but it shortens
       // the window in which they sit in the webview's heap.
       setPassword("");
       setPassphrase("");
-      onConnected(info, openSftp);
+      onConnected(info, openSftp, passwordRef);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -180,218 +208,162 @@ export function ConnectDialog({
   }
 
   return (
-    <div data-overlay className="absolute inset-0 z-50 flex items-center justify-center bg-chassis-900/80">
-      <form
-        onSubmit={submit}
-        className="w-[440px] border-hairline border-bezel-500 bg-chassis-800 p-4"
-      >
-        <p className="mb-3 font-condensed uppercase text-eyebrow text-text-lo">new connection</p>
+    <div data-overlay className="absolute inset-0 z-50 flex items-center justify-center bg-chassis-900/80 p-6">
+      <form onSubmit={submit} className="flex max-h-full w-[440px] flex-col overflow-hidden rounded border-hairline border-bezel-500 bg-chassis-900 shadow-lg">
+        <header className="flex h-14 shrink-0 items-center gap-2 bg-chassis-800 px-4">
+          <h2 className="text-large font-semibold text-text-hi">Connect</h2>
+          {prefill?.name && <span className="num min-w-0 truncate text-small text-text-lo">{prefill.name}</span>}
+        </header>
 
-        <div className="grid grid-cols-[88px_1fr] items-center gap-x-2 gap-y-2">
-          <Label>host</Label>
-          <Input value={host} onChange={setHost} placeholder="10.20.4.11" autoFocus required />
-
-          <Label>port</Label>
-          <input
-            type="number"
-            value={port}
-            min={1}
-            max={65535}
-            onChange={(e) => setPort(Number(e.target.value))}
-            className="num w-24 border-hairline border-bezel-500 bg-chassis-900 px-2 py-1
-                       text-small text-text-hi focus:border-amber-500 focus:outline-none"
-          />
-
-          <Label>user</Label>
-          <Input value={user} onChange={setUser} placeholder="deploy" required />
-
-          <Label>jump</Label>
-          <Input value={jump} onChange={setJump} placeholder="via bastion: user@host:22 (optional)" />
-
-          <Label>identity</Label>
-          <Input value={identity} onChange={setIdentity} placeholder="deploy" />
-
-          <Label>key file</Label>
-          <Input value={keyPath} onChange={setKeyPath} placeholder="~/.ssh/id_ed25519" />
-
-          <Label>agent</Label>
-          <label
-            className="flex items-center gap-2 text-small text-text-mid"
-            title={agent?.keys.join("\n") || agent?.error || undefined}
-          >
-            <input
-              type="checkbox"
-              checked={useAgent}
-              onChange={(e) => setUseAgent(e.target.checked)}
-            />
-            use SSH agent
-            <span className={`num text-micro ${agentReady(agent) ? "text-text-lo" : "text-amber-500"}`}>
-              {agentSummary(agent)}
-            </span>
-          </label>
-
-          <Label>passphrase</Label>
-          {passphraseRef ? (
-            <div className="flex items-center gap-2">
-              <span className="num truncate text-small text-amber-500">{passphraseRef}</span>
-              <button
-                type="button"
-                onClick={() => setPassphraseRef(null)}
-                className="shrink-0 text-micro text-text-lo hover:text-text-hi"
-              >
-                type instead
-              </button>
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
+          <section className="flex flex-col gap-3 rounded bg-chassis-800 p-4">
+            <div className="flex gap-2">
+              <Input value={host} onChange={setHost} placeholder="IP or hostname" autoFocus required />
+              <input
+                value={String(port)}
+                onChange={(e) => setPort(Number(e.target.value.replace(/\D/g, "")) || 0)}
+                aria-label="Port"
+                className="h-11 w-[76px] rounded border-hairline border-field-500 bg-chassis-800 px-3 text-base text-text-hi focus:border-accent-500 focus:outline-none"
+              />
             </div>
-          ) : (
-            <Input value={passphrase} onChange={setPassphrase} password />
+            <Input value={user} onChange={setUser} placeholder="Username" required />
+            {secretRef ? (
+              <RefRow label="Password" value={secretRef} onType={() => setSecretRef(null)} />
+            ) : (
+              <Input value={password} onChange={setPassword} placeholder="Password (leave empty to use a key or the agent)" password />
+            )}
+            {/* Vault affordances, shown only when they can actually do something. */}
+            {!secretRef && vault?.unlocked && vaultIds.length > 0 && (
+              <select
+                value=""
+                onChange={(e) => e.target.value && setSecretRef(e.target.value)}
+                aria-label="Use a stored secret"
+                className="h-9 rounded border-hairline border-bezel-500 bg-chassis-900 px-2 text-small text-text-mid focus:border-accent-500 focus:outline-none"
+              >
+                <option value="">Or use a password from the vault…</option>
+                {vaultIds.map((id) => (
+                  <option key={id} value={makeRef(id)}>
+                    {id}
+                  </option>
+                ))}
+              </select>
+            )}
+          </section>
+
+          {needsUnlock && (
+            <div className="rounded border-hairline border-accent-500 p-3">
+              <p className="mb-2 text-micro text-text-mid">
+                This host uses <span className="num text-accent-500">{refId(secretRef ?? passphraseRef ?? "")}</span> from the vault. Unlock it to connect.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={masterPw}
+                  autoComplete="off"
+                  placeholder="Master password"
+                  onChange={(e) => setMasterPw(e.target.value)}
+                  onKeyDown={(e) => {
+                    // This input lives inside the connect form; Enter must unlock,
+                    // not submit a connect that is guaranteed to fail.
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void unlockNow();
+                    }
+                  }}
+                  className="num h-9 flex-1 rounded border-hairline border-bezel-500 bg-chassis-900 px-3 text-small text-text-hi focus:border-accent-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!masterPw}
+                  onClick={() => void unlockNow()}
+                  className="h-9 rounded bg-accent-500 px-4 text-small font-medium text-text-hi disabled:opacity-40"
+                >
+                  Unlock
+                </button>
+              </div>
+            </div>
           )}
 
-          <Label>password</Label>
-          {secretRef ? (
-            <div className="flex items-center gap-2">
-              <span className="num truncate text-small text-amber-500">{secretRef}</span>
-              <button
-                type="button"
-                onClick={() => setSecretRef(null)}
-                className="shrink-0 text-micro text-text-lo hover:text-text-hi"
+          <section className="flex flex-col gap-3 rounded bg-chassis-800 p-4">
+            {!secretRef && password.length > 0 && (
+              <Toggle label="Remember password" hint="Kept encrypted in the vault; filled in next time" on={remember} onChange={setRemember}>
+                <VaultGate
+                  status={vault}
+                  onReady={(st) => {
+                    setVault(st);
+                    void vaultList().then(setVaultIds).catch(() => undefined);
+                  }}
+                />
+              </Toggle>
+            )}
+            <Toggle label="Use SSH agent keys" hint={<span className={agentReady(agent) ? "" : "text-warn-500"}>{agentSummary(agent).replace(/^· /, "") || "Keys loaded with ssh-add"}</span>} on={useAgent} onChange={setUseAgent} />
+            <Toggle label="Use a key file" on={keyOn} onChange={setKeyOn}>
+              <Input value={keyPath} onChange={setKeyPath} placeholder="~/.ssh/id_ed25519" />
+              {passphraseRef ? (
+                <RefRow label="Passphrase" value={passphraseRef} onType={() => setPassphraseRef(null)} />
+              ) : (
+                <Input value={passphrase} onChange={setPassphrase} placeholder="Key passphrase (if it has one)" password />
+              )}
+            </Toggle>
+            <Toggle label="Connect through a jump host" on={jumpOn} onChange={setJumpOn}>
+              <Input value={jump} onChange={setJump} placeholder="user@bastion:22" />
+            </Toggle>
+            <Toggle label="Open the file browser (SFTP)" hint="Instead of a terminal" on={openSftp} onChange={setOpenSftp} />
+            <Toggle label="Use a named identity" hint="Its own connection and credentials on this host" on={identityOn} onChange={setIdentityOn}>
+              <Input value={identity} onChange={setIdentity} placeholder="deploy" />
+            </Toggle>
+            <div className="flex items-center gap-3 border-t-hairline border-bezel-500 pt-2">
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="text-small text-text-hi">Host key check</span>
+                <span className="text-micro text-text-lo">A changed key is always refused</span>
+              </span>
+              <select
+                value={policy}
+                onChange={(e) => setPolicy(e.target.value as HostKeyPolicy)}
+                aria-label="Host key check"
+                className="h-8 rounded border-hairline border-bezel-500 bg-chassis-900 px-2 text-micro text-text-hi focus:border-accent-500 focus:outline-none"
               >
-                type instead
-              </button>
+                <option value="accept-new">Accept new</option>
+                <option value="strict">Strict</option>
+                <option value="verify-only">Verify only</option>
+              </select>
             </div>
-          ) : (
-            <Input value={password} onChange={setPassword} password />
-          )}
+          </section>
 
-          <Label>host key</Label>
-          <select
-            value={policy}
-            onChange={(e) => setPolicy(e.target.value as HostKeyPolicy)}
-            className="border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                       text-text-hi focus:border-amber-500 focus:outline-none"
-          >
-            <option value="accept-new">accept new (record on first use)</option>
-            <option value="strict">strict (must be in known_hosts)</option>
-            <option value="verify-only">verify only (never record)</option>
-          </select>
+          {error && (
+            <div className={`rounded border-hairline p-3 text-micro ${hostKeyChanged ? "border-red-500 text-red-500" : "border-bezel-500 text-text-mid"}`}>
+              {hostKeyChanged && <p className="mb-1 font-condensed uppercase text-eyebrow">host key verification failed</p>}
+              {error}
+            </div>
+          )}
         </div>
 
-        {/* Vault affordances, shown only when they can actually do something. */}
-        {!secretRef && vault?.unlocked && vaultIds.length > 0 && (
-          <div className="mt-2 grid grid-cols-[88px_1fr] items-center gap-x-2">
-            <Label>saved</Label>
-            <select
-              value=""
-              onChange={(e) => e.target.value && setSecretRef(e.target.value)}
-              className="border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                         text-text-hi focus:border-amber-500 focus:outline-none"
-            >
-              <option value="">use a stored secret…</option>
-              {vaultIds.map((id) => (
-                <option key={id} value={makeRef(id)}>
-                  {id}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        {!secretRef && vault?.unlocked && password.length > 0 && (
-          <label className="mt-2 flex items-center gap-2 text-micro text-text-mid">
-            <input
-              type="checkbox"
-              checked={saveToVault}
-              onChange={(e) => setSaveToVault(e.target.checked)}
-            />
-            save to the vault as{" "}
-            <span className="num text-amber-500">{suggestId(user.trim(), host.trim())}</span>
-          </label>
-        )}
-
-        {needsUnlock && (
-          <div className="mt-2 border-hairline border-amber-500 p-2">
-            <p className="mb-2 text-micro text-text-mid">
-              This host uses{" "}
-              <span className="num text-amber-500">{refId(secretRef ?? passphraseRef ?? "")}</span>{" "}
-              from the vault. Unlock it to connect.
-            </p>
-            <div className="flex gap-2">
-              <input
-                type="password"
-                value={masterPw}
-                autoComplete="off"
-                placeholder="master password"
-                onChange={(e) => setMasterPw(e.target.value)}
-                onKeyDown={(e) => {
-                  // This input lives inside the connect form; Enter must unlock,
-                  // not submit a connect that is guaranteed to fail.
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void unlockNow();
-                  }
-                }}
-                className="num flex-1 border-hairline border-bezel-500 bg-chassis-900 px-2 py-1
-                           text-small text-text-hi focus:border-amber-500 focus:outline-none"
-              />
-              <button
-                type="button"
-                disabled={!masterPw}
-                onClick={() => void unlockNow()}
-                className="border-hairline border-amber-500 px-3 py-1 text-small text-amber-500
-                           disabled:opacity-40"
-              >
-                Unlock
-              </button>
-            </div>
-          </div>
-        )}
-
-        <p className="mt-2 text-micro text-text-lo">
-          The identity name separates transports on one host — <span className="num">deploy</span>{" "}
-          and <span className="num">backup</span> get their own connection and their own
-          credentials.
-        </p>
-
-        {error && (
-          <div
-            className={`mt-3 border-hairline p-2 text-micro ${
-              hostKeyChanged ? "border-red-500 text-red-500" : "border-bezel-500 text-text-mid"
-            }`}
-          >
-            {hostKeyChanged && (
-              <p className="mb-1 font-condensed uppercase text-eyebrow">host key verification failed</p>
-            )}
-            {error}
-          </div>
-        )}
-
-        <label className="mt-3 flex items-center gap-2 text-small text-text-mid">
-          <input
-            type="checkbox"
-            checked={openSftp}
-            onChange={(e) => setOpenSftp(e.target.checked)}
-          />
-          open the file browser instead of a shell
-        </label>
-
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="border-hairline border-bezel-500 px-3 py-1 text-small text-text-mid
-                       hover:border-text-lo"
-          >
+        <footer className="flex shrink-0 gap-2 border-t-hairline border-bezel-500 p-4">
+          <button type="button" onClick={onCancel} className="h-11 flex-1 rounded bg-chassis-700 text-base font-medium text-text-hi transition-colors duration-hover hover:bg-field-500">
             Cancel
           </button>
           <button
             type="submit"
             disabled={busy || !host.trim() || !user.trim() || needsUnlock}
-            className="border-hairline border-amber-500 bg-amber-900 px-3 py-1 text-small
-                       text-amber-500 disabled:opacity-40"
+            className="h-11 flex-1 rounded bg-accent-500 text-base font-medium text-text-hi transition-colors duration-hover hover:brightness-110 disabled:cursor-not-allowed disabled:bg-chassis-700 disabled:text-text-lo"
           >
-            {busy ? "Connecting…" : "Connect"}
+            {busy ? "Connecting…" : openSftp ? "Open files" : "Connect"}
           </button>
-        </div>
+        </footer>
       </form>
+    </div>
+  );
+}
+
+/** A secret held as a vault reference: shown by id, never by value. */
+function RefRow({ label, value, onType }: { label: string; value: string; onType: () => void }) {
+  return (
+    <div className="flex h-9 items-center gap-2 rounded border-hairline border-dashed border-bezel-500 px-3">
+      <span className="text-micro text-text-lo">{label} from vault</span>
+      <span className="num min-w-0 flex-1 truncate text-small text-accent-500">{refId(value)}</span>
+      <button type="button" onClick={onType} className="shrink-0 text-micro text-text-lo hover:text-text-hi">
+        type instead
+      </button>
     </div>
   );
 }
@@ -406,10 +378,6 @@ function agentSummary(a: AgentInfo | null): string {
   if (!a.available) return "· no agent running";
   if (a.keys.length === 0) return "· agent holds no keys (ssh-add)";
   return `· ${a.keys.length} key${a.keys.length === 1 ? "" : "s"}`;
-}
-
-function Label({ children }: { children: string }) {
-  return <span className="font-condensed uppercase text-eyebrow text-text-lo">{children}</span>;
 }
 
 function Input({
@@ -439,8 +407,9 @@ function Input({
       autoComplete="off"
       onChange={(e) => onChange(e.target.value)}
       {...(placeholder ? { placeholder } : {})}
-      className="num border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                 text-text-hi placeholder:text-text-lo focus:border-amber-500 focus:outline-none"
+      aria-label={placeholder}
+      className="num h-11 w-full min-w-0 rounded border-hairline border-field-500 bg-chassis-800 px-3 text-base
+                 text-text-hi placeholder:text-text-lo focus:border-accent-500 focus:outline-none"
     />
   );
 }

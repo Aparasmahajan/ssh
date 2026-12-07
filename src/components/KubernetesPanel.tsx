@@ -260,7 +260,7 @@ export function KubernetesPanel({ active = true }: { active?: boolean }) {
               setSort(null);
             }}
             className={`px-2 py-[2px] font-condensed uppercase text-eyebrow ${
-              kind === k.id ? "border-b-2 border-amber-500 text-text-hi" : "text-text-lo hover:text-text-hi"
+              kind === k.id ? "border-b-2 border-accent-500 text-text-hi" : "text-text-lo hover:text-text-hi"
             }`}
           >
             {k.label}
@@ -339,7 +339,7 @@ export function KubernetesPanel({ active = true }: { active?: boolean }) {
           <ToolButton disabled={!current || !!busy} onClick={() => current && void showYaml(current)}>
             yaml
           </ToolButton>
-          {busy && <span className="num ml-1 text-micro text-amber-500">{busy}…</span>}
+          {busy && <span className="num ml-1 text-micro text-accent-500">{busy}…</span>}
         </span>
       </div>
 
@@ -366,7 +366,7 @@ export function KubernetesPanel({ active = true }: { active?: boolean }) {
               <button
                 type="button"
                 onClick={() => void navigator.clipboard?.writeText(yaml.text)}
-                className="num ml-auto text-micro text-text-lo hover:text-amber-500"
+                className="num ml-auto text-micro text-text-lo hover:text-accent-500"
               >
                 copy
               </button>

@@ -110,7 +110,7 @@ export function SftpPane({
           disabled={!parent}
           onClick={() => parent && onPath(parent)}
           className="num rounded border-hairline border-bezel-500 px-[5px] text-micro
-                     text-text-mid disabled:opacity-30 hover:border-amber-500 hover:text-amber-500"
+                     text-text-mid disabled:opacity-30 hover:border-accent-500 hover:text-accent-500"
         >
           ↑ up
         </button>
@@ -118,7 +118,7 @@ export function SftpPane({
           type="button"
           onClick={() => void load()}
           className="num rounded border-hairline border-bezel-500 px-[5px] text-micro
-                     text-text-mid hover:border-amber-500 hover:text-amber-500"
+                     text-text-mid hover:border-accent-500 hover:text-accent-500"
         >
           refresh
         </button>

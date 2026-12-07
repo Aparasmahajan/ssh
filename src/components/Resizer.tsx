@@ -82,7 +82,7 @@ export function Resizer({ value, min, max, onChange, side, label }: Props) {
         onKeyDown={onKeyDown}
         className="absolute inset-y-0 -left-[4px] -right-[4px] cursor-col-resize
                    transition-colors duration-hover hover:bg-bezel-500
-                   focus-visible:bg-amber-500"
+                   focus-visible:bg-accent-500"
       />
     </div>
   );

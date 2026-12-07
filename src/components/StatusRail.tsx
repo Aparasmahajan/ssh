@@ -131,8 +131,7 @@ export function StatusRail({ onOpenVault }: { onOpenVault?: () => void }) {
   return (
     <footer
       data-testid="status-rail"
-      className="flex h-status items-center gap-5 border-t-hairline border-bezel-500
-                 bg-chassis-800 px-3 text-micro text-text-mid"
+      className="flex h-status items-center gap-5 bg-chrome-950 px-3 text-micro text-text-mid"
     >
       {/* Vault state. Shown only once a vault exists, so it is not a
           permanent nag for anyone who never creates one. */}
@@ -148,7 +147,7 @@ export function StatusRail({ onOpenVault }: { onOpenVault?: () => void }) {
           }
           className={`num shrink-0 rounded border-hairline px-[6px] py-[1px] ${
             vault.unlocked
-              ? "border-amber-500 text-amber-500"
+              ? "border-accent-500 text-accent-500"
               : "border-bezel-500 text-text-lo hover:text-text-hi"
           }`}
         >
@@ -158,8 +157,8 @@ export function StatusRail({ onOpenVault }: { onOpenVault?: () => void }) {
 
       {broadcasting && (
         <span
-          className="num rounded border-hairline border-amber-500 bg-amber-900 px-[6px]
-                     uppercase text-micro text-amber-500"
+          className="num rounded border-hairline border-warn-500 bg-warn-900 px-[6px]
+                     uppercase text-micro text-warn-500"
           title={`Every keystroke goes to every pane in this tab. ${keyHint(MOD_LABEL, SHIFT_LABEL, "B")} to stop.`}
         >
           broadcast · {paneCount} panes

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useSessions } from "@/state/sessions";
 import { CHORD, hasMod, isAppChord } from "@/lib/platform";
+import { IconHome } from "./icons";
 
 /**
  * The session tab strip — UI_BUILD_GUIDE Step 6.
@@ -16,7 +17,7 @@ import { CHORD, hasMod, isAppChord } from "@/lib/platform";
  * faked with random numbers.
  */
 export function SessionTabs({ onNew }: { onNew: () => void }) {
-  const { tabs, activeId, activate, close, cycle, activateIndex, move } = useSessions();
+  const { tabs, activeId, activate, close, cycle, activateIndex, move, goHome } = useSessions();
   // The tab under the pointer during a drag. Only used to dim it; the reorder
   // itself happens live on drag-over, so the strip always shows where the tab
   // will land rather than promising it with a separate indicator.
@@ -82,8 +83,22 @@ export function SessionTabs({ onNew }: { onNew: () => void }) {
     <div
       role="tablist"
       aria-label="Sessions"
-      className="flex h-tabstrip shrink-0 items-stretch gap-[1px] overflow-x-auto border-b-hairline border-bezel-500 bg-chassis-900"
+      className="flex h-tabstrip shrink-0 items-center gap-1 overflow-x-auto bg-chrome-950 px-2"
     >
+      {/* Home: the hosts and the sidebar pages. Pinned first, never closes;
+          sessions keep running while it is showing. */}
+      <div
+        role="tab"
+        aria-selected={activeId === null}
+        tabIndex={0}
+        onClick={goHome}
+        onKeyDown={(e) => e.key === "Enter" && goHome()}
+        title="Home: hosts, port forwarding, logs and extras"
+        className={`flex h-[30px] shrink-0 cursor-default items-center gap-2 rounded px-3 text-base font-medium transition-colors duration-hover ${activeId === null ? "bg-tab-active text-text-hi" : "bg-tab-idle text-text-mid hover:text-text-hi"}`}
+      >
+        <IconHome size={16} />
+        Home
+      </div>
       {tabs.map((t, index) => {
         const isActive = t.id === activeId;
         return (
@@ -122,16 +137,11 @@ export function SessionTabs({ onNew }: { onNew: () => void }) {
                 close(t.id);
               }
             }}
-            className={`group relative flex min-w-[150px] max-w-[240px] cursor-default items-center
-                        gap-2 px-3 ${isActive ? "bg-chassis-700" : "bg-chassis-800"}
+            className={`group relative flex h-[30px] min-w-[150px] max-w-[240px] cursor-default items-center
+                        gap-2 rounded px-3 transition-colors duration-hover ${isActive ? "bg-tab-active" : "bg-tab-idle hover:bg-tab-active"}
                         ${dragging === t.id ? "opacity-50" : ""}`}
           >
-            {/* 3px amber top edge marks the active tab — the same active-edge
-                language as the module rail (§0.5). */}
-            <span
-              aria-hidden
-              className={`absolute inset-x-0 top-0 h-[2px] ${isActive ? "bg-amber-500" : "bg-transparent"}`}
-            />
+
             <span
               aria-hidden
               className={`h-[6px] w-[6px] shrink-0 rounded-full ${
@@ -141,7 +151,7 @@ export function SessionTabs({ onNew }: { onNew: () => void }) {
               }`}
             />
             <span
-              className={`min-w-0 flex-1 truncate text-small ${
+              className={`min-w-0 flex-1 truncate text-base ${
                 isActive ? "text-text-hi" : "text-text-mid"
               }`}
               title={t.title}
@@ -171,7 +181,7 @@ export function SessionTabs({ onNew }: { onNew: () => void }) {
         onClick={onNew}
         aria-label="New session"
         className="flex w-9 shrink-0 items-center justify-center text-large text-text-lo
-                   hover:text-amber-500"
+                   hover:text-accent-500"
       >
         +
       </button>

@@ -50,7 +50,7 @@ type Anchor = "top" | "third" | "bottom";
 
 const LEVELS: { bit: number; label: string; on: string }[] = [
   { bit: LEVEL.error, label: "Error", on: "border-red-500 text-red-500" },
-  { bit: LEVEL.warn, label: "Warn", on: "border-amber-500 text-amber-500" },
+  { bit: LEVEL.warn, label: "Warn", on: "border-warn-500 text-warn-500" },
   { bit: LEVEL.info, label: "Info", on: "border-text-mid text-text-hi" },
   { bit: LEVEL.debug, label: "Debug", on: "border-text-mid text-text-hi" },
 ];
@@ -459,7 +459,7 @@ export function LogsPanel({ active }: { active: boolean }) {
         <button
           type="submit"
           disabled={!path.trim()}
-          className="h-7 shrink-0 rounded bg-amber-500 px-4 text-small font-medium text-chassis-900 transition-colors duration-hover hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+          className="h-7 shrink-0 rounded bg-accent-500 px-4 text-small font-medium text-text-hi transition-colors duration-hover hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
         >
           Open
         </button>
@@ -546,7 +546,7 @@ export function LogsPanel({ active }: { active: boolean }) {
                     ? `first ${view.rows.toLocaleString()} of ${view.total.toLocaleString()} matches`
                     : `${(view?.rows ?? 0).toLocaleString()} of ${log.lines.toLocaleString()} lines`}
                 </span>
-                <button type="button" onClick={clearFilter} className="shrink-0 text-micro text-amber-500 hover:underline">
+                <button type="button" onClick={clearFilter} className="shrink-0 text-micro text-accent-500 hover:underline">
                   clear
                 </button>
               </>
@@ -597,7 +597,7 @@ export function LogsPanel({ active }: { active: boolean }) {
               const isCur = n === current;
               const isSel = n === selected;
               const isHit = marked.has(n);
-              const rowBg = isCur ? "bg-amber-900" : isSel ? "bg-chassis-700" : "bg-chassis-900 group-hover:bg-chassis-800";
+              const rowBg = isCur ? "bg-accent-900" : isSel ? "bg-chassis-700" : "bg-chassis-900 group-hover:bg-chassis-800";
               return (
                 <div
                   key={n}
@@ -609,9 +609,9 @@ export function LogsPanel({ active }: { active: boolean }) {
                 >
                   {/* Gutter stays put when scrolling sideways. */}
                   <span className={`sticky left-0 z-[1] flex shrink-0 ${rowBg}`}>
-                    <span className={`w-[3px] ${isCur ? "bg-amber-500" : isSel ? "bg-text-mid" : ""}`} />
+                    <span className={`w-[3px] ${isCur ? "bg-accent-500" : isSel ? "bg-text-mid" : ""}`} />
                     <span className="flex select-none items-center justify-end gap-[6px] pl-2 pr-3 tabular-nums text-text-lo" style={{ width: gutter }}>
-                      {isHit && !isCur && <span className="h-[5px] w-[5px] rounded-full bg-amber-500" aria-hidden />}
+                      {isHit && !isCur && <span className="h-[5px] w-[5px] rounded-full bg-accent-500" aria-hidden />}
                       {(n + 1).toLocaleString()}
                     </span>
                   </span>
@@ -633,7 +633,7 @@ export function LogsPanel({ active }: { active: boolean }) {
             {filtered ? "Rows" : "Ln"} {shownFrom.toLocaleString()}–{shownTo.toLocaleString()} of {total.toLocaleString()}
           </span>
           <span>{pct}%</span>
-          {filtered && <span className="text-amber-500">filtered</span>}
+          {filtered && <span className="text-accent-500">filtered</span>}
           {/* The hint gives way first when the bar is narrow. */}
           <span className="ml-auto min-w-0 truncate text-right">/ search · n N next · g G ends · ↑↓ select · Esc close</span>
           <span>{humanSize(log.size)}</span>
@@ -704,7 +704,7 @@ function Details({ logId, n, onClose, onError }: { logId: number; n: number; onC
             type="button"
             onClick={copy}
             disabled={!line}
-            className="num h-6 rounded border-hairline border-bezel-500 px-2 text-micro text-text-mid transition-colors duration-hover hover:border-amber-500 hover:text-amber-500 disabled:opacity-40"
+            className="num h-6 rounded border-hairline border-bezel-500 px-2 text-micro text-text-mid transition-colors duration-hover hover:border-accent-500 hover:text-accent-500 disabled:opacity-40"
           >
             {copied ? "Copied" : "Copy"}
           </button>
@@ -750,7 +750,7 @@ function JsonView({ value }: { value: unknown }) {
   let k = 0;
   const walk = (v: unknown, indent: string) => {
     if (v === null || typeof v !== "object") {
-      const cls = typeof v === "string" ? "text-text-hi" : typeof v === "number" ? "text-amber-500" : "text-text-mid";
+      const cls = typeof v === "string" ? "text-text-hi" : typeof v === "number" ? "text-accent-500" : "text-text-mid";
       out.push(
         <span key={k++} className={cls}>
           {JSON.stringify(v)}
@@ -828,7 +828,7 @@ function EmptyState({ recent, onOpen }: { recent: string[]; onOpen: (p: string) 
 
 function Field({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
-    <label className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded border-hairline border-bezel-500 bg-chassis-900 px-2 text-text-lo transition-colors duration-hover focus-within:border-amber-500">
+    <label className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded border-hairline border-bezel-500 bg-chassis-900 px-2 text-text-lo transition-colors duration-hover focus-within:border-accent-500">
       {icon}
       {children}
     </label>
@@ -844,7 +844,7 @@ function Toggle({ on, disabled, onClick, title, children }: { on: boolean; disab
       onClick={onClick}
       title={title}
       className={`flex h-6 items-center gap-[6px] rounded border-hairline px-3 text-micro transition-colors duration-hover disabled:cursor-not-allowed disabled:opacity-40
-        ${on ? "border-amber-500 bg-amber-900 text-amber-500" : "border-bezel-500 text-text-mid hover:border-amber-500 hover:text-amber-500"}`}
+        ${on ? "border-accent-500 bg-accent-900 text-accent-500" : "border-bezel-500 text-text-mid hover:border-accent-500 hover:text-accent-500"}`}
     >
       {children}
     </button>
@@ -859,7 +859,7 @@ function Seg({ on, onClick, title, last, wide, children }: { on: boolean; onClic
       onClick={onClick}
       title={title}
       className={`num flex ${wide ? "px-2" : "w-8"} items-center justify-center text-micro transition-colors duration-hover ${last ? "" : "border-r-hairline border-bezel-500"}
-        ${on ? "bg-amber-900 text-amber-500" : "text-text-mid hover:bg-chassis-700 hover:text-text-hi"}`}
+        ${on ? "bg-accent-900 text-accent-500" : "text-text-mid hover:bg-chassis-700 hover:text-text-hi"}`}
     >
       {children}
     </button>
@@ -874,7 +874,7 @@ function IconButton({ label, disabled, onClick, small, children }: { label: stri
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className={`flex ${small ? "h-6 w-6" : "w-7"} items-center justify-center rounded border-hairline border-bezel-500 text-text-mid transition-colors duration-hover hover:border-amber-500 hover:text-amber-500 disabled:cursor-not-allowed disabled:opacity-40`}
+      className={`flex ${small ? "h-6 w-6" : "w-7"} items-center justify-center rounded border-hairline border-bezel-500 text-text-mid transition-colors duration-hover hover:border-accent-500 hover:text-accent-500 disabled:cursor-not-allowed disabled:opacity-40`}
     >
       {children}
     </button>
@@ -894,7 +894,7 @@ const LEVEL_WORD = /\b(FATAL|CRIT(?:ICAL)?|ERROR|ERR|PANIC|WARN(?:ING)?|INFO|NOT
 function levelTone(word: string): string {
   const w = word.toUpperCase();
   if (w.startsWith("FATAL") || w.startsWith("CRIT") || w.startsWith("ERR") || w === "PANIC") return "font-medium text-red-500";
-  if (w.startsWith("WARN")) return "font-medium text-amber-500";
+  if (w.startsWith("WARN")) return "font-medium text-warn-500";
   if (w === "INFO" || w === "NOTICE") return "text-text-mid";
   return "text-text-lo";
 }
@@ -949,7 +949,7 @@ function renderLine(line: LogLine, q: string, ignoreCase: boolean): ReactNode {
     const inSpan = sp !== undefined && sp.s <= s && e <= sp.e;
     if (marks.some(([ms, me]) => s >= ms && e <= me)) {
       out.push(
-        <mark key={s} className="rounded-sm bg-amber-500 text-chassis-900">
+        <mark key={s} className="rounded-sm bg-accent-500 text-text-hi">
           {piece}
         </mark>,
       );

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { TREE_MAX, TREE_MIN, useLayout, type ModuleId } from "@/state/layout";
+import { useLayout, type ModuleId } from "@/state/layout";
 
 /** Modules whose panel keeps state worth keeping (a DB connection and its
  *  result, a selected row) — kept mounted after first use. */
@@ -15,18 +15,17 @@ import {
   forwardAutoStart,
   hostDelete,
   hostUpsert,
-  toUiHost,
   workspaceList,
   workspaceLoad,
   type AutoStarted,
   type StoredHost,
 } from "@/lib/workspace";
-import type { ConnectionKind, Host } from "@/types";
+import type { Host } from "@/types";
+import type { QuickTarget } from "@/lib/quickConnect";
 
-import { ModuleRail } from "./ModuleRail";
+import { Sidebar } from "./Sidebar";
+import { HostsPage } from "./HostsPage";
 import { StatusRail } from "./StatusRail";
-import { Resizer } from "./Resizer";
-import { WorkspaceTree } from "./WorkspaceTree";
 import { SessionSurfacePlaceholder } from "./Placeholders";
 import { Inspector } from "./Inspector";
 import { CommandPalette, type PaletteAction } from "./CommandPalette";
@@ -36,7 +35,6 @@ import { SessionTabs } from "./SessionTabs";
 import { HostEditor } from "./HostEditor";
 import { ForwardsPanel } from "./ForwardsPanel";
 import { VaultPanel } from "./VaultPanel";
-import { Landing } from "./Landing";
 import { DockerPanel } from "./DockerPanel";
 import { DatabasesPanel } from "./DatabasesPanel";
 import { LogsPanel } from "./LogsPanel";
@@ -45,15 +43,17 @@ import { PaneTree } from "./PaneTree";
 import { usePanes } from "@/state/panes";
 
 /**
- * UI_BUILD_GUIDE §0.5 — the four-zone shell.
+ * The shell, laid out like Termius: a tab strip across the top whose first
+ * tab is Home. Home shows a labelled sidebar (Hosts, Port Forwarding, Logs,
+ * Vault, then Docker / Kubernetes / Databases under Extras), the chosen page,
+ * and the host editor as a panel on the right. Any other tab is a running
+ * session, full width, with the inspector beside it if it is turned on.
  *
- * The session surface now holds a tab strip over one of three surfaces —
- * terminal, SFTP, or forwards — chosen by the active tab and the module rail.
- * The tree is fed by the persisted workspace, not fixtures.
+ * `fallbackHosts` were the web build's demo rows for the old tree; the Hosts
+ * page reads saved hosts only, so they are no longer shown.
  */
-export function AppShell({ fallbackHosts }: { fallbackHosts: readonly Host[] }) {
-  const { treeWidth, treeCollapsed, inspectorCollapsed, zoomed, setTreeWidth, activeModule } =
-    useLayout();
+export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
+  const { inspectorCollapsed, zoomed, activeModule } = useLayout();
   const { tabs, activeId, openLocal, openRemote } = useSessions();
 
   const [workspace, setWorkspace] = useState<string>("");
@@ -135,18 +135,35 @@ export function AppShell({ fallbackHosts }: { fallbackHosts: readonly Host[] }) 
     };
   }, [workspace, reload]);
 
-  // Hosts come from disk when there are any; the bundled demo set is only a
-  // first-run illustration, never mixed in with real ones.
-  const hosts: readonly Host[] =
-    stored.length > 0 ? stored.map(toUiHost) : IS_DESKTOP ? [] : fallbackHosts;
-
   const activeTab = tabs.find((t) => t.id === activeId) ?? null;
+  const home = activeTab === null;
   const activeConnection: ConnectionInfo | null = activeTab?.connection ?? null;
+  // The forwards page runs on Home, where no tab is active: give it the most
+  // recently opened remote connection.
+  const lastConnection: ConnectionInfo | null = activeConnection ?? [...tabs].reverse().find((t) => t.connection)?.connection ?? null;
+
+  /** Open the host panel, from wherever this was asked: it lives on Home. */
+  const editHost = (h: StoredHost) => {
+    setEditing(h);
+    useLayout.getState().setActiveModule("workspace");
+    useSessions.getState().goHome();
+  };
 
   const saveHost = async (h: StoredHost) => {
     const ws = await hostUpsert(workspace || "default", h);
     setStored(ws.host ?? []);
     setEditing(null);
+  };
+
+  /** A one-off connection from the search box: a host that is never saved. */
+  const quickConnect = (t: QuickTarget) => {
+    const h = emptyHost();
+    h.name = `${t.user}@${t.address}`;
+    h.address = t.address;
+    h.port = t.port;
+    const first = h.identities[0];
+    if (first) first.user = t.user;
+    setConnecting({ prefill: h });
   };
 
   const removeHost = async (id: string) => {
@@ -161,14 +178,6 @@ export function AppShell({ fallbackHosts }: { fallbackHosts: readonly Host[] }) 
       ? { ...h, identities: h.identities.filter((i) => i.name === identityName) }
       : h;
 
-  /** A port chip was clicked: connect, then open the surface it names. */
-  const openConnection = (host: Host, kind: ConnectionKind, identityName?: string) => {
-    const source = stored.find((h) => h.id === host.id);
-    if (!source) return;
-    // Always via the dialog: the stored host holds no password, and a key may
-    // need a passphrase. Prefilled, so it is one click plus whatever secret.
-    setConnecting({ prefill: pick(source, identityName), sftp: kind === "SFTP" });
-  };
 
   const runPaletteAction = (a: PaletteAction) => {
     switch (a.kind) {
@@ -182,13 +191,14 @@ export function AppShell({ fallbackHosts }: { fallbackHosts: readonly Host[] }) 
         openLocal("", "local shell");
         break;
       case "new-host":
-        setEditing(emptyHost());
+        editHost(emptyHost());
         break;
       case "edit-host":
-        setEditing(a.host);
+        editHost(a.host);
         break;
       case "module":
         useLayout.getState().setActiveModule(a.module as never);
+        useSessions.getState().goHome();
         break;
       case "vault":
         setVaultOpen(true);
@@ -202,24 +212,30 @@ export function AppShell({ fallbackHosts }: { fallbackHosts: readonly Host[] }) 
     }
   };
 
-  const surface = () => {
-    if (!IS_DESKTOP) return <SessionSurfacePlaceholder />;
-    if (activeModule === "transfers") return <ForwardsPanel connection={activeConnection} />;
-    if (activeTab?.kind === "sftp" && activeTab.connection) {
+  /** The Home tab's page (the kept-mounted module panels are rendered apart). */
+  const page = () => {
+    if (activeModule === "transfers") return <ForwardsPanel connection={lastConnection} />;
+    // Always via the connect dialog: a stored host holds no password, and a
+    // key may need a passphrase. Prefilled, so it is one click plus a secret.
+    return (
+      <HostsPage
+        hosts={stored}
+        selectedId={editing?.id ?? null}
+        onConnect={(h) => setConnecting({ prefill: pick(h) })}
+        onSftp={(h) => setConnecting({ prefill: pick(h), sftp: true })}
+        onEdit={setEditing}
+        onNewHost={() => setEditing(emptyHost())}
+        onLocalShell={() => openLocal("", "local shell")}
+        onQuickConnect={quickConnect}
+      />
+    );
+  };
+
+  /** A session tab: its terminal split tree, or its SFTP browser. */
+  const session = () => {
+    if (!IS_DESKTOP || !activeTab) return <SessionSurfacePlaceholder />;
+    if (activeTab.kind === "sftp" && activeTab.connection) {
       return <SftpBrowser connection={activeTab.connection} />;
-    }
-    if (!activeTab) {
-      // Nothing running: show what CAN be run rather than an empty rectangle.
-      return (
-        <Landing
-          hosts={stored}
-          onLocalShell={() => openLocal("", "local shell")}
-          onNewHost={() => setEditing(emptyHost())}
-          onEditHost={setEditing}
-          onOpenShell={(h, name) => setConnecting({ prefill: pick(h, name) })}
-          onOpenSftp={(h, name) => setConnecting({ prefill: pick(h, name), sftp: true })}
-        />
-      );
     }
     // Each tab owns a split tree; an unsplit tab is a tree with one leaf, so
     // there is no separate "single pane" path to keep in sync.
@@ -238,85 +254,83 @@ export function AppShell({ fallbackHosts }: { fallbackHosts: readonly Host[] }) 
     );
   };
 
+  const keptVisible = home && (KEEP_MOUNTED as readonly string[]).includes(activeModule);
+
   return (
     <div
       data-testid="app-shell"
       className="relative grid h-full w-full overflow-hidden bg-chassis-900"
       style={{ gridTemplateRows: "1fr var(--status-h)" }}
     >
-      <div className="flex min-h-0 overflow-hidden">
-        {!zoomed && <ModuleRail />}
-
-        {!zoomed && !treeCollapsed && (
-          <>
-            <WorkspaceTree
-              hosts={hosts}
-              width={treeWidth}
-              onOpenConnection={openConnection}
-              onAddHost={() => setEditing(emptyHost())}
-              onEditHost={(id) => {
-                const h = stored.find((s) => s.id === id);
-                if (h) setEditing(h);
-              }}
-            />
-            <Resizer
-              value={treeWidth}
-              min={TREE_MIN}
-              max={TREE_MAX}
-              onChange={setTreeWidth}
-              side="left"
-              label="Resize workspace tree"
-            />
-          </>
+      <section className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+        {IS_DESKTOP && <SessionTabs onNew={() => setConnecting({})} />}
+        {forwardFailures.length > 0 && (
+          <div
+            role="status"
+            className="flex items-start gap-2 border-b-hairline border-warn-500 bg-warn-900
+                       px-3 py-1 text-micro text-warn-500"
+          >
+            <span className="font-condensed uppercase text-eyebrow">forward not started</span>
+            <span className="num min-w-0 flex-1 truncate">
+              {forwardFailures.map((f) => `${f.name}: ${f.error ?? "unknown"}`).join(" · ")}
+            </span>
+            <button
+              type="button"
+              onClick={() => setForwardFailures([])}
+              className="shrink-0 text-text-lo hover:text-text-hi"
+              aria-label="Dismiss"
+            >
+              ×
+            </button>
+          </div>
         )}
 
-        <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {IS_DESKTOP && <SessionTabs onNew={() => setConnecting({})} />}
-          {forwardFailures.length > 0 && (
-            <div
-              role="status"
-              className="flex items-start gap-2 border-b-hairline border-amber-500 bg-amber-900/40
-                         px-3 py-1 text-micro text-amber-500"
-            >
-              <span className="font-condensed uppercase text-eyebrow">forward not started</span>
-              <span className="num min-w-0 flex-1 truncate">
-                {forwardFailures.map((f) => `${f.name}: ${f.error ?? "unknown"}`).join(" · ")}
-              </span>
-              <button
-                type="button"
-                onClick={() => setForwardFailures([])}
-                className="shrink-0 text-text-lo hover:text-text-hi"
-                aria-label="Dismiss"
-              >
-                ×
-              </button>
-            </div>
-          )}
-          {/* Module panels stay mounted once visited and are hidden, not
-              unmounted, when you switch away: unmounting closed the database
-              connection and threw away the query result every time you
-              glanced at a terminal. Hidden panels pause their polling. */}
-          {IS_DESKTOP &&
-            KEEP_MOUNTED.map((m) =>
-              visited.includes(m) ? (
-                <div key={m} className={activeModule === m ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
-                  {m === "docker" && <DockerPanel active={activeModule === m} />}
-                  {m === "databases" && <DatabasesPanel active={activeModule === m} />}
-                  {m === "logs" && <LogsPanel active={activeModule === m} />}
-                  {m === "kubernetes" && <KubernetesPanel active={activeModule === m} />}
-                </div>
-              ) : null,
-            )}
-          {!(KEEP_MOUNTED as readonly string[]).includes(activeModule) && surface()}
-        </section>
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {home && !zoomed && <Sidebar onOpenVault={() => setVaultOpen(true)} />}
 
-        {!zoomed && !inspectorCollapsed &&
-          (IS_DESKTOP ? <Inspector connection={activeConnection} /> : null)}
-      </div>
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {/* Module panels stay mounted once visited and are hidden, not
+                unmounted, when you switch away: unmounting closed the database
+                connection and threw away the query result every time you
+                glanced at a terminal. Hidden panels pause their polling. */}
+            {IS_DESKTOP &&
+              KEEP_MOUNTED.map((m) =>
+                visited.includes(m) ? (
+                  <div key={m} className={home && activeModule === m ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
+                    {m === "docker" && <DockerPanel active={home && activeModule === m} />}
+                    {m === "databases" && <DatabasesPanel active={home && activeModule === m} />}
+                    {m === "logs" && <LogsPanel active={home && activeModule === m} />}
+                    {m === "kubernetes" && <KubernetesPanel active={home && activeModule === m} />}
+                  </div>
+                ) : null,
+              )}
+            {home ? !keptVisible && page() : session()}
+          </div>
+
+          {home && editing && (
+            <HostEditor
+              host={editing}
+              onSave={(h) => void saveHost(h)}
+              onSaveAndConnect={(h) =>
+                void saveHost(h).then(() => setConnecting({ prefill: pick(h) }))
+              }
+              onCancel={() => setEditing(null)}
+              {...(stored.some((s) => s.id === editing.id)
+                ? { onDelete: () => void removeHost(editing.id) }
+                : {})}
+            />
+          )}
+
+          {!home && !zoomed && !inspectorCollapsed && IS_DESKTOP && (
+            <Inspector connection={activeConnection} />
+          )}
+        </div>
+      </section>
 
       <StatusRail onOpenVault={() => setVaultOpen(true)} />
 
       {vaultOpen && <VaultPanel onClose={() => setVaultOpen(false)} />}
+
 
       {/* Mounted once and toggled, per §0.7's "must open in under 30ms. Mount it
           once, hidden... Do not mount on demand." */}
@@ -332,13 +346,23 @@ export function AppShell({ fallbackHosts }: { fallbackHosts: readonly Host[] }) 
           {...(connecting.prefill ? { prefill: connecting.prefill } : {})}
           {...(connecting.sftp ? { defaultSftp: true } : {})}
           onCancel={() => setConnecting(null)}
-          onConnected={(c, alsoSftp) => {
+          onConnected={(c, alsoSftp, passwordRef) => {
             openRemote(c, alsoSftp ? "sftp" : "shell");
+            // A password typed (and remembered) for a saved host: keep its
+            // vault reference on the host, so the next connect asks nothing.
+            const saved = stored.find((h) => h.id === connecting.prefill?.id);
+            const idn = saved?.identities.find((i) => i.name === c.identity) ?? saved?.identities[0];
+            if (saved && idn && passwordRef && idn.password_ref !== passwordRef) {
+              void saveHost({
+                ...saved,
+                identities: saved.identities.map((i) => (i.id === idn.id ? { ...i, password_ref: passwordRef } : i)),
+              }).catch(() => undefined);
+            }
             // Saved forwards flagged auto_start come up with the host. Fired
             // after the session is open, never awaited before it: the shell is
             // what was asked for, and a tunnel must not delay or block it.
             const hostId = connecting.prefill?.id;
-            if (hostId) {
+            if (hostId && stored.some((h) => h.id === hostId)) {
               void forwardAutoStart(c.key, workspace || "default", hostId)
                 .then((rs) => setForwardFailures(rs.filter((r) => !r.started)))
                 .catch(() => undefined);
@@ -348,16 +372,6 @@ export function AppShell({ fallbackHosts }: { fallbackHosts: readonly Host[] }) 
         />
       )}
 
-      {editing && (
-        <HostEditor
-          host={editing}
-          onSave={(h) => void saveHost(h)}
-          onCancel={() => setEditing(null)}
-          {...(stored.some((s) => s.id === editing.id)
-            ? { onDelete: () => void removeHost(editing.id) }
-            : {})}
-        />
-      )}
     </div>
   );
 }
@@ -407,7 +421,6 @@ function useShellKeybindings(togglePalette: () => void) {
   }, [togglePalette]);
 }
 
-/** Is this event target inside a terminal surface? */
 function inTerminal(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('[aria-label="Terminal"]') !== null;
 }

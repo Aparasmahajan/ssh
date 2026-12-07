@@ -32,14 +32,14 @@ export type Tone = "live" | "warn" | "bad" | "idle" | "info";
 
 const DOT: Record<Tone, string> = {
   live: "bg-cyan-400",
-  warn: "bg-amber-500",
+  warn: "bg-warn-500",
   bad: "bg-red-500",
   idle: "bg-text-lo",
   info: "bg-violet-400",
 };
 const TEXT: Record<Tone, string> = {
   live: "text-cyan-400",
-  warn: "text-amber-500",
+  warn: "text-warn-500",
   bad: "text-red-500",
   idle: "text-text-lo",
   info: "text-violet-400",
@@ -79,7 +79,7 @@ export function ToolButton({
       title={title}
       className={`num rounded border-hairline border-bezel-500 px-[6px] py-[1px] text-micro text-text-mid
                   disabled:cursor-not-allowed disabled:opacity-40
-                  ${danger ? "hover:border-red-500 hover:text-red-500" : "hover:border-amber-500 hover:text-amber-500"}`}
+                  ${danger ? "hover:border-red-500 hover:text-red-500" : "hover:border-accent-500 hover:text-accent-500"}`}
     >
       {children}
     </button>
@@ -162,7 +162,7 @@ export function FilterInput({
       placeholder={placeholder}
       spellCheck={false}
       className="num w-48 rounded border-hairline border-bezel-500 bg-chassis-900 px-2 py-[1px] text-micro
-                 text-text-hi placeholder:text-text-lo focus:border-amber-500 focus:outline-none"
+                 text-text-hi placeholder:text-text-lo focus:border-accent-500 focus:outline-none"
     />
   );
 }

@@ -114,7 +114,7 @@ export function DatabasesPanel({ active = true }: { active?: boolean }) {
           <button
             type="button"
             onClick={() => setEditing(blank())}
-            className="ml-auto text-small text-text-lo hover:text-amber-500"
+            className="ml-auto text-small text-text-lo hover:text-accent-500"
             aria-label="New connection"
           >
             +
@@ -152,12 +152,12 @@ export function DatabasesPanel({ active = true }: { active?: boolean }) {
             </p>
             {plaintextRemote(selected) && (
               // Loud only where it matters: a remote host with TLS off.
-              <p className="text-micro text-amber-500">
+              <p className="text-micro text-warn-500">
                 Unencrypted connection to a remote host. Turn on TLS in the profile, or reach it through an SSH tunnel.
               </p>
             )}
             {selected.engine !== "sqlite" && selected.tls === "no-verify" && (
-              <p className="text-micro text-amber-500">TLS without certificate checks: encrypted, but not proof of who answers.</p>
+              <p className="text-micro text-warn-500">TLS without certificate checks: encrypted, but not proof of who answers.</p>
             )}
             {needsPassword && (
               <input
@@ -168,7 +168,7 @@ export function DatabasesPanel({ active = true }: { active?: boolean }) {
                 placeholder="password (not saved)"
                 autoComplete="off"
                 className="num w-full rounded border-hairline border-bezel-500 bg-chassis-900 px-2 py-[2px]
-                           text-micro text-text-hi placeholder:text-text-lo focus:border-amber-500 focus:outline-none"
+                           text-micro text-text-hi placeholder:text-text-lo focus:border-accent-500 focus:outline-none"
               />
             )}
             <div className="flex flex-wrap gap-1">
@@ -288,7 +288,7 @@ function ProfileEditor({
       placeholder={placeholder}
       spellCheck={false}
       className="num rounded border-hairline border-bezel-500 bg-chassis-900 px-2 py-[3px] text-small
-                 text-text-hi placeholder:text-text-lo focus:border-amber-500 focus:outline-none"
+                 text-text-hi placeholder:text-text-lo focus:border-accent-500 focus:outline-none"
     />
   );
 
@@ -333,7 +333,7 @@ function ProfileEditor({
               type="number"
               value={p.port ?? DEFAULT_PORT[p.engine]}
               onChange={(e) => set("port", Number(e.target.value))}
-              className="num w-28 rounded border-hairline border-bezel-500 bg-chassis-900 px-2 py-[3px] text-small text-text-hi focus:border-amber-500 focus:outline-none"
+              className="num w-28 rounded border-hairline border-bezel-500 bg-chassis-900 px-2 py-[3px] text-small text-text-hi focus:border-accent-500 focus:outline-none"
             />,
           )}
           {field("user", input("user"))}
@@ -362,7 +362,7 @@ function ProfileEditor({
         <button
           type="submit"
           disabled={!p.name.trim()}
-          className="rounded border-hairline border-amber-500 bg-amber-900 px-3 py-1 text-small text-amber-500 disabled:opacity-40"
+          className="rounded border-hairline border-accent-500 bg-accent-900 px-3 py-1 text-small text-accent-500 disabled:opacity-40"
         >
           save
         </button>

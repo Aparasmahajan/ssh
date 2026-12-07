@@ -155,9 +155,9 @@ function Prediction({ p }: { p: PredictionStat }) {
     <div className="num mt-1 flex items-baseline gap-2 text-micro">
       <span className="text-text-lo">echo</span>
       {p.disabled ? (
-        // Amber is the accent for "something you should know about", and a
-        // session that gave up on prediction is exactly that.
-        <span className="text-amber-500" title="hit rate fell below 85% — §5.5">
+        // Warn colour: "something you should know about", and a session that
+        // gave up on prediction is exactly that.
+        <span className="text-warn-500" title="hit rate fell below 85% — §5.5">
           off · unpredictable link
         </span>
       ) : p.echo_off ? (
@@ -165,7 +165,7 @@ function Prediction({ p }: { p: PredictionStat }) {
           held · no echo
         </span>
       ) : judged ? (
-        <span className={pct >= 85 ? "text-text-mid" : "text-amber-500"}>
+        <span className={pct >= 85 ? "text-text-mid" : "text-warn-500"}>
           {pct}% of {p.samples}
         </span>
       ) : (

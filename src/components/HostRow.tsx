@@ -147,7 +147,7 @@ export function HostRow({
                     onEdit();
                   }}
                   className="text-micro text-text-lo opacity-0 transition-opacity duration-hover
-                             group-hover:opacity-100 hover:text-amber-500"
+                             group-hover:opacity-100 hover:text-accent-500"
                 >
                   ⋮
                 </button>
@@ -208,7 +208,7 @@ function StatusDot({ status }: { status: HostStatus }) {
     connected: "bg-cyan-400",
     idle: "border-hairline border-text-lo bg-transparent",
     failed: "bg-red-500",
-    connecting: "bg-amber-500 animate-pulse",
+    connecting: "bg-accent-500 animate-pulse",
   };
   return (
     <span
@@ -222,7 +222,7 @@ function StatusDot({ status }: { status: HostStatus }) {
 /* ---- Match highlighting -------------------------------------------------- */
 
 /**
- * §0.7 / Step 5: "Highlight matched characters in --amber-500 using the returned
+ * §0.7 / Step 5: "Highlight matched characters in --accent-500 using the returned
  * ranges." Ranges are byte-for-byte indices from `filter_hosts`, so this never
  * re-runs the match in the render path.
  */
@@ -234,7 +234,7 @@ function Highlighted({ text, ranges }: { text: string; ranges: readonly Range[] 
   ranges.forEach(([start, end], i) => {
     if (start > cursor) parts.push(text.slice(cursor, start));
     parts.push(
-      <mark key={i} className="bg-transparent text-amber-500">
+      <mark key={i} className="bg-transparent text-accent-500">
         {text.slice(start, end)}
       </mark>,
     );

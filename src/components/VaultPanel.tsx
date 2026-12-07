@@ -5,6 +5,7 @@ import {
   vaultCreate,
   vaultList,
   vaultLock,
+  vaultSetAutoUnlock,
   vaultRemove,
   vaultSet,
   vaultStatus,
@@ -12,6 +13,7 @@ import {
   type AuditView,
   type VaultStatus,
 } from "@/lib/vault";
+import { Toggle } from "./controls";
 
 /**
  * The vault — CLAUDE.md §12.3.
@@ -99,6 +101,24 @@ export function VaultPanel({ onClose }: { onClose: () => void }) {
 
           {!status && <p className="text-small text-text-lo">Checking…</p>}
 
+          {status && status.exists && (
+            <div className="mb-4 rounded bg-chassis-900 p-3">
+              <Toggle
+                label="Unlock automatically on this PC"
+                hint={
+                  !status.autoUnlock
+                    ? "Off: the master password is asked at every launch and after 15 idle minutes."
+                    : status.keychain === "remembered"
+                      ? "On: the OS keychain holds a copy of the vault key (never your master password). Anyone using this logged-in desktop can open the vault."
+                      : status.keychain === "unavailable"
+                        ? "On, but no keychain service answered (is GNOME Keyring or KWallet running?)."
+                        : "On: unlock once with the master password and it is remembered."
+                }
+                on={status.autoUnlock}
+                onChange={(on) => void run(async () => void (await vaultSetAutoUnlock(on)))}
+              />
+            </div>
+          )}
           {status && !status.exists && <Create busy={busy} run={run} />}
           {status && status.exists && !status.unlocked && <Unlock busy={busy} run={run} />}
           {status && status.unlocked && (
@@ -156,11 +176,12 @@ function Create({
       {/* The one thing the user must understand before choosing a password.
           §12.3 calls a mistake here unrecoverable, so it is stated before the
           field, not in a tooltip after it. */}
-      <p className="mb-3 border-hairline border-amber-500 p-2 text-micro text-text-mid">
-        This password is the <span className="text-amber-500">only</span> way in. It is not stored
-        anywhere, not backed by Windows Hello or your keychain, and cannot be reset. That is
-        deliberate: it is also why copying <span className="num">vault.bin</span> to another machine
-        and typing this password is all you need to recover.
+      <p className="mb-3 border-hairline border-warn-500 p-2 text-micro text-text-mid">
+        This password is the <span className="text-warn-500">only</span> way in on another machine,
+        and it cannot be reset. It is never stored. On this PC the vault then unlocks by itself from
+        your OS keychain, which keeps a copy of the derived key (never this password); you can turn
+        that off in the vault. Copying <span className="num">vault.bin</span> to another machine and
+        typing this password is all you need to recover.
       </p>
 
       <Field label="master password" value={pw} onChange={setPw} autoFocus />
@@ -170,8 +191,8 @@ function Create({
       <button
         type="submit"
         disabled={busy || pw.length < 8 || mismatch || !again}
-        className="mt-3 border-hairline border-amber-500 bg-amber-900 px-3 py-1 text-small
-                   text-amber-500 disabled:opacity-40"
+        className="mt-3 border-hairline border-accent-500 bg-accent-900 px-3 py-1 text-small
+                   text-accent-500 disabled:opacity-40"
       >
         {busy ? "Creating…" : "Create vault"}
       </button>
@@ -205,8 +226,8 @@ function Unlock({
       <button
         type="submit"
         disabled={busy || !pw}
-        className="mt-3 border-hairline border-amber-500 bg-amber-900 px-3 py-1 text-small
-                   text-amber-500 disabled:opacity-40"
+        className="mt-3 border-hairline border-accent-500 bg-accent-900 px-3 py-1 text-small
+                   text-accent-500 disabled:opacity-40"
       >
         {busy ? "Unlocking…" : "Unlock"}
       </button>
@@ -302,7 +323,7 @@ function Unlocked({
             placeholder="prod-web-01/deploy"
             spellCheck={false}
             className="num border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                       text-text-hi placeholder:text-text-lo focus:border-amber-500 focus:outline-none"
+                       text-text-hi placeholder:text-text-lo focus:border-accent-500 focus:outline-none"
           />
           <Label>secret</Label>
           <input
@@ -311,11 +332,11 @@ function Unlocked({
             onChange={(e) => setNewSecret(e.target.value)}
             autoComplete="off"
             className="num border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                       text-text-hi focus:border-amber-500 focus:outline-none"
+                       text-text-hi focus:border-accent-500 focus:outline-none"
           />
         </div>
         {ids.includes(newId.trim()) && (
-          <p className="mt-1 text-micro text-amber-500">
+          <p className="mt-1 text-micro text-warn-500">
             <span className="num">{newId.trim()}</span> already exists and will be overwritten.
           </p>
         )}
@@ -364,7 +385,7 @@ function Unlocked({
           <button
             type="submit"
             disabled={busy || newMaster.length < 8}
-            className="mt-2 border-hairline border-amber-500 px-3 py-1 text-small text-amber-500
+            className="mt-2 border-hairline border-accent-500 px-3 py-1 text-small text-accent-500
                        disabled:opacity-40"
           >
             Re-encrypt
@@ -427,7 +448,7 @@ function Field({
         autoComplete="off"
         onChange={(e) => onChange(e.target.value)}
         className="num border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                   text-text-hi focus:border-amber-500 focus:outline-none"
+                   text-text-hi focus:border-accent-500 focus:outline-none"
       />
     </div>
   );

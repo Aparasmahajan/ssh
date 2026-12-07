@@ -39,6 +39,8 @@ interface SessionState {
   openStream: (source: StreamSource) => string;
   close: (id: string) => void;
   activate: (id: string) => void;
+  /** Show the Home tab (hosts and the sidebar pages); sessions keep running. */
+  goHome: () => void;
   /** Cycle by ±1, wrapping. Drives Ctrl+Shift+[ / ]. */
   cycle: (delta: number) => void;
   /** 1-based, for Ctrl+1..9. */
@@ -100,6 +102,7 @@ export const useSessions = create<SessionState>((set, get) => ({
   },
 
   activate: (id) => set({ activeId: id }),
+  goHome: () => set({ activeId: null }),
 
   cycle: (delta) => {
     const { tabs, activeId } = get();

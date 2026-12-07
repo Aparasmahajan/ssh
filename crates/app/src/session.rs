@@ -108,12 +108,12 @@ pub struct Snapshot {
 /// rather than fighting it. Bright variants are the same hues lifted, not the
 /// usual saturated primaries, which glare against `--chassis-900`.
 const ANSI: [&str; 16] = [
-    "#1B1F26", "#E5484D", "#4FD1C5", "#F2A93B", "#6B8AFD", "#A78BFA", "#4FD1C5", "#9AA6B8",
-    "#3A4252", "#FF6369", "#6EE7DB", "#FFC46B", "#8FA6FF", "#C4B5FD", "#7FE3DA", "#E8ECF2",
+    "#282B3D", "#E5484D", "#4FD1C5", "#F2A93B", "#6B8AFD", "#A78BFA", "#4FD1C5", "#A3A6B6",
+    "#5A5E73", "#FF6369", "#6EE7DB", "#FFC46B", "#8FA6FF", "#C4B5FD", "#7FE3DA", "#ECEDF2",
 ];
 
-pub(crate) const DEFAULT_FG_CSS: &str = "#E8ECF2"; // --text-hi
-pub(crate) const DEFAULT_BG_CSS: &str = "#14171C"; // --chassis-900
+pub(crate) const DEFAULT_FG_CSS: &str = "#ECEDF2"; // near --text-hi
+pub(crate) const DEFAULT_BG_CSS: &str = "#1D2033"; // --chassis-900
 
 pub(crate) fn css_color(c: u32, is_bg: bool) -> String {
     if c & color::TAG_DEFAULT != 0 {

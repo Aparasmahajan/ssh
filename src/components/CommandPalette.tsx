@@ -14,7 +14,7 @@ import type { StoredHost } from "@/lib/workspace";
  *   opening does no work beyond a focus call.
  * - **"Recent selections rank first, then fuzzy score. Frecency, not pure
  *   fuzzy."** — `lib/frecency.ts`, added to the fuzzy score.
- * - **"Matched chars highlighted in --amber-500."** — from the same matcher the
+ * - **"Matched chars highlighted in --accent-500."** — from the same matcher the
  *   host tree uses, so highlighting can never disagree between the two.
  * - **`"> "` prefix switches from object mode to action mode.**
  * - **"Esc closes. Never trap focus."** — and focus returns to whatever had it.
@@ -127,11 +127,26 @@ export function CommandPalette({
       {
         id: "act:workspace",
         group: "modules",
-        label: "Workspace",
-        detail: "hosts tree",
+        label: "Hosts",
+        detail: "saved hosts workspace home",
         isAction: true,
         action: { kind: "module", module: "workspace" },
       },
+      ...(
+        [
+          ["logs", "Logs", "log viewer files tail"],
+          ["docker", "Docker", "containers extras"],
+          ["kubernetes", "Kubernetes", "pods k8s extras"],
+          ["databases", "Databases", "sql postgres mysql extras"],
+        ] as const
+      ).map(([module, label, detail]) => ({
+        id: `act:${module}`,
+        group: "modules",
+        label,
+        detail,
+        isAction: true,
+        action: { kind: "module" as const, module },
+      })),
       {
         id: "act:vault",
         group: "modules",
@@ -344,7 +359,7 @@ export function CommandPalette({
   );
 }
 
-/** §0.7: "Fuzzy-highlight matched characters in --amber-500." */
+/** §0.7: "Fuzzy-highlight matched characters in --accent-500." */
 function Highlighted({ text, ranges }: { text: string; ranges: readonly Range[] }) {
   if (ranges.length === 0) return <>{text}</>;
   const parts: React.ReactNode[] = [];
@@ -352,7 +367,7 @@ function Highlighted({ text, ranges }: { text: string; ranges: readonly Range[] 
   ranges.forEach(([start, end], i) => {
     if (start > cursor) parts.push(text.slice(cursor, start));
     parts.push(
-      <mark key={i} className="bg-transparent text-amber-500">
+      <mark key={i} className="bg-transparent text-accent-500">
         {text.slice(start, end)}
       </mark>,
     );

@@ -206,7 +206,7 @@ export function DockerPanel({ active = true }: { active?: boolean }) {
         >
           remove
         </ConfirmButton>
-        {busy && <span className="num ml-2 text-micro text-amber-500">{busy}…</span>}
+        {busy && <span className="num ml-2 text-micro text-accent-500">{busy}…</span>}
       </div>
 
       <ErrorStrip error={error ?? pollError} onDismiss={() => setError(null)} />

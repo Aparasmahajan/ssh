@@ -504,8 +504,8 @@ export function TerminalSurface({
       if (cancelled) return;
 
       familyRef.current = termFamily();
-      cursorColor.current = cssVar("--amber-500");
-      selColor.current = cssVar("--amber-500");
+      cursorColor.current = cssVar("--accent-500");
+      selColor.current = cssVar("--accent-500");
       bgColor.current = cssVar("--chassis-900");
       cellRef.current = measure(ctx);
       const { rows, cols } = fitToBox();
@@ -1026,7 +1026,7 @@ export function TerminalSurface({
       <div className="flex h-tabstrip shrink-0 items-center gap-2 border-b-hairline border-bezel-500 bg-chassis-800 px-2">
         {source ? (
           <>
-            <span aria-hidden className="h-[6px] w-[6px] rounded-full bg-amber-500" />
+            <span aria-hidden className="h-[6px] w-[6px] rounded-full bg-accent-500" />
             <span className="num text-micro text-text-hi">{streamTitle(source)}</span>
             {isReadOnly(source) && (
               <span className="font-condensed uppercase text-eyebrow text-text-lo">read-only · follow</span>
@@ -1057,7 +1057,7 @@ export function TerminalSurface({
               value={shellId ?? ""}
               onChange={(e) => setShellId(e.target.value)}
               className="num rounded border-hairline border-bezel-500 bg-transparent px-1 py-[1px]
-                         text-micro text-text-mid focus:border-amber-500"
+                         text-micro text-text-mid focus:border-accent-500"
             >
               {shells.map((sh) => (
                 <option key={sh.id} value={sh.id}>
@@ -1069,7 +1069,7 @@ export function TerminalSurface({
               type="button"
               onClick={() => onConnect?.()}
               className="num rounded border-hairline border-bezel-500 px-[5px] text-micro
-                         text-text-mid hover:border-amber-500 hover:text-amber-500"
+                         text-text-mid hover:border-accent-500 hover:text-accent-500"
             >
               ⇄ ssh…
             </button>
@@ -1083,7 +1083,7 @@ export function TerminalSurface({
             aria-label="Smaller text"
             onClick={() => adjustFont(-1)}
             className="num rounded border-hairline border-bezel-500 px-[5px] text-micro
-                       text-text-mid hover:border-amber-500 hover:text-amber-500"
+                       text-text-mid hover:border-accent-500 hover:text-accent-500"
           >
             −
           </button>
@@ -1091,7 +1091,7 @@ export function TerminalSurface({
             type="button"
             title="Reset text size"
             onClick={resetFont}
-            className="num w-10 text-center text-micro text-text-lo hover:text-amber-500"
+            className="num w-10 text-center text-micro text-text-lo hover:text-accent-500"
           >
             {fontPx}
           </button>
@@ -1100,7 +1100,7 @@ export function TerminalSurface({
             aria-label="Bigger text"
             onClick={() => adjustFont(1)}
             className="num rounded border-hairline border-bezel-500 px-[5px] text-micro
-                       text-text-mid hover:border-amber-500 hover:text-amber-500"
+                       text-text-mid hover:border-accent-500 hover:text-accent-500"
           >
             +
           </button>
@@ -1113,8 +1113,8 @@ export function TerminalSurface({
               const id = sessionId.current;
               if (id !== null) quiet(scrollSession(id, -1_000_000));
             }}
-            className="num rounded border-hairline border-amber-500 bg-amber-900 px-[5px]
-                       text-micro text-amber-500"
+            className="num rounded border-hairline border-accent-500 bg-accent-900 px-[5px]
+                       text-micro text-accent-500"
           >
             ↑ {scrolled} lines back · jump to bottom
           </button>

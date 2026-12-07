@@ -239,7 +239,7 @@ export function DataTable<R>({
                 aria-sort={active ? (sort?.dir === "asc" ? "ascending" : "descending") : "none"}
                 onClick={() => cycleSort(c)}
                 className={`relative flex items-center gap-1 overflow-hidden px-2 font-condensed
-                            uppercase text-eyebrow ${active ? "text-amber-500" : "text-text-lo"}
+                            uppercase text-eyebrow ${active ? "text-accent-500" : "text-text-lo"}
                             ${onSort && c.sortable !== false ? "cursor-pointer hover:text-text-hi" : ""}
                             ${c.align === "right" ? "justify-end" : ""}`}
                 title={c.header}

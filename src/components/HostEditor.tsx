@@ -1,45 +1,104 @@
-import { useEffect, useState } from "react";
-import {
-  keysList,
-  type KeyInfo,
-  type StoredForward,
-  type StoredHost,
-  type StoredIdentity,
-} from "@/lib/workspace";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { keysList, type KeyInfo, type StoredForward, type StoredHost, type StoredIdentity } from "@/lib/workspace";
 import type { Environment } from "@/types";
-import { makeRef, refId, vaultList, vaultStatus } from "@/lib/vault";
+import { makeRef, refId, suggestId, vaultList, vaultSet, vaultStatus, type VaultStatus } from "@/lib/vault";
+import { VaultGate } from "./VaultGate";
+import { ENV_COLOR } from "./HostsPage";
+import { IconPanelClose, IconPlus, IconTrash } from "./icons";
+import { Switch, Toggle } from "./controls";
 
 const ENVIRONMENTS: Environment[] = ["prod", "stage", "dev", "test", "customer"];
 
 /**
- * Add or edit a saved host — identities, keys and port forwards.
+ * Add or edit a saved host, as a panel beside the host cards.
  *
- * Everything here is written to `workspaces/*.toml`, which is human-readable and
- * hand-editable (§12.2). Nothing typed in this dialog is a secret: identities
- * carry a **key path** or a vault reference, never a password.
+ * Only what every host needs is shown: address, a label, the environment,
+ * and how to log in. Everything else (jump host, port forwards, more
+ * identities, agent and read-only behaviour, an OS label) is a yes/no switch
+ * that opens its fields when turned on, so a simple host stays a short form.
  *
- * The secret picker below lists vault record *ids* — it cannot show or fetch a
- * value, because no such command exists (§12.3). Picking one writes
- * `password_ref = "vault:<id>"` into the TOML; the plaintext stays in
- * `vault.bin` and is decrypted natively at connect time.
+ * Everything here is written to `workspaces/*.toml`, which is human-readable
+ * and hand-editable (§12.2). Nothing typed here is a secret: identities carry
+ * a key path or a vault reference, never a password. The secret picker lists
+ * vault record ids only; no command can return a value (§12.3).
  */
 export function HostEditor({
   host,
   onSave,
+  onSaveAndConnect,
   onCancel,
   onDelete,
 }: {
   host: StoredHost;
   onSave: (h: StoredHost) => void;
+  onSaveAndConnect: (h: StoredHost) => void;
   onCancel: () => void;
   onDelete?: () => void;
 }) {
-  const [draft, setDraft] = useState<StoredHost>(host);
+  const [draft, setDraft] = useState<StoredHost>(() => withIdentity(host));
   const [keys, setKeys] = useState<KeyInfo[]>([]);
   // Vault record ids, for the secret picker. Empty and locked is the normal
-  // first-run state, so this must never block the editor from opening.
+  // first-run state, so this must never block the panel from opening.
   const [vaultIds, setVaultIds] = useState<string[]>([]);
-  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [vault, setVault] = useState<VaultStatus | null>(null);
+  const vaultUnlocked = vault?.unlocked ?? false;
+  // A password typed for the main login: saved to the vault on Save, and the
+  // host keeps only the reference. Never written to the TOML.
+  const [password, setPassword] = useState("");
+  const [changingPw, setChangingPw] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // Switches whose fields are open. Each starts on if the host already uses it.
+  const [jumpOn, setJumpOn] = useState(Boolean(host.jump_host));
+  const [osOn, setOsOn] = useState(Boolean(host.os));
+  const [forwardsOn, setForwardsOn] = useState(host.forwards.length > 0);
+  const [moreIdsOn, setMoreIdsOn] = useState(host.identities.length > 1);
+  const first = useRef<HTMLInputElement>(null);
+
+  // A different host opened in the same panel: start over from it.
+  useEffect(() => {
+    setDraft(withIdentity(host));
+    setJumpOn(Boolean(host.jump_host));
+    setOsOn(Boolean(host.os));
+    setForwardsOn(host.forwards.length > 0);
+    setMoreIdsOn(host.identities.length > 1);
+    setPassword("");
+    setChangingPw(false);
+    setSaveError(null);
+    first.current?.focus();
+  }, [host]);
+
+  /** The vault just opened (created or unlocked in the panel). */
+  const vaultReady = (st: VaultStatus) => {
+    setVault(st);
+    void vaultList().then(setVaultIds).catch(() => undefined);
+  };
+
+  /** Save, putting a typed password into the vault first. */
+  const commit = async (then: (h: StoredHost) => void) => {
+    setSaveError(null);
+    const out = finished();
+    if (password) {
+      if (!vaultUnlocked) {
+        setSaveError("Unlock or create the vault above to save the password.");
+        return;
+      }
+      setSaving(true);
+      try {
+        const first0 = out.identities[0];
+        const id = suggestId(first0?.user || "user", out.address);
+        await vaultSet(id, password);
+        if (first0) out.identities[0] = { ...first0, password_ref: makeRef(id) };
+        setPassword("");
+      } catch (e) {
+        setSaveError(String(e));
+        return;
+      } finally {
+        setSaving(false);
+      }
+    }
+    then(out);
+  };
 
   useEffect(() => {
     let live = true;
@@ -47,52 +106,26 @@ export function HostEditor({
       try {
         const st = await vaultStatus();
         if (!live) return;
-        setVaultUnlocked(st.unlocked);
+        setVault(st);
         if (st.unlocked) setVaultIds(await vaultList());
       } catch {
         // No desktop shell, or no vault. Neither is an error here.
       }
     })();
+    void keysList().then((k) => live && setKeys(k)).catch(() => live && setKeys([]));
     return () => {
       live = false;
     };
   }, []);
 
-  useEffect(() => {
-    void keysList().then(setKeys).catch(() => setKeys([]));
-  }, []);
-
   const patch = (p: Partial<StoredHost>) => setDraft((d) => ({ ...d, ...p }));
-
   const patchIdentity = (i: number, p: Partial<StoredIdentity>) =>
-    setDraft((d) => ({
-      ...d,
-      identities: d.identities.map((idn, n) => (n === i ? { ...idn, ...p } : idn)),
-    }));
+    setDraft((d) => ({ ...d, identities: d.identities.map((idn, n) => (n === i ? { ...idn, ...p } : idn)) }));
+  const patchForward = (i: number, p: Partial<StoredForward>) =>
+    setDraft((d) => ({ ...d, forwards: d.forwards.map((f, n) => (n === i ? { ...f, ...p } : f)) }));
 
   const addIdentity = () =>
-    setDraft((d) => ({
-      ...d,
-      identities: [
-        ...d.identities,
-        {
-          id: `i-${Date.now().toString(36)}-${d.identities.length}`,
-          name: `identity-${d.identities.length + 1}`,
-          user: "",
-          key_path: null,
-          password_ref: null,
-          passphrase_ref: null,
-          read_only: false,
-        },
-      ],
-    }));
-
-  const patchForward = (i: number, p: Partial<StoredForward>) =>
-    setDraft((d) => ({
-      ...d,
-      forwards: d.forwards.map((f, n) => (n === i ? { ...f, ...p } : f)),
-    }));
-
+    setDraft((d) => ({ ...d, identities: [...d.identities, newIdentity(d.identities.length)] }));
   const addForward = () =>
     setDraft((d) => ({
       ...d,
@@ -113,336 +146,331 @@ export function HostEditor({
       ],
     }));
 
-  const valid = draft.name.trim() !== "" && draft.address.trim() !== "";
+  const main = draft.identities[0] ?? newIdentity(0);
+  const portOk = Number.isInteger(draft.port) && draft.port >= 1 && draft.port <= 65535;
+  const valid = draft.address.trim() !== "" && portOk;
+
+  /** What gets saved: a switch that is off means "not used", whatever was typed. */
+  const finished = (): StoredHost => ({
+    ...draft,
+    name: draft.name.trim() || draft.address.trim(),
+    address: draft.address.trim(),
+    jump_host: jumpOn ? draft.jump_host?.trim() || null : null,
+    os: osOn ? draft.os.trim() : "",
+    forwards: forwardsOn ? draft.forwards : [],
+    identities: moreIdsOn ? draft.identities : draft.identities.slice(0, 1),
+  });
+
+  const keyEncrypted = (path: string | null | undefined) => Boolean(path) && (keys.find((k) => k.path === path)?.encrypted ?? true);
 
   return (
-    <div data-overlay className="absolute inset-0 z-50 flex items-center justify-center bg-chassis-900/80 p-6">
-      <div className="flex max-h-full w-[620px] flex-col border-hairline border-bezel-500 bg-chassis-800">
-        <header className="flex items-center gap-2 border-b-hairline border-bezel-500 px-4 py-2">
-          <span className="font-condensed uppercase text-eyebrow text-text-lo">
-            {host.name ? "edit host" : "new host"}
-          </span>
-          <span className="num ml-auto text-micro text-text-lo">saved to workspaces/*.toml</span>
-        </header>
+    <aside
+      aria-label={host.name ? `Edit ${host.name}` : "New host"}
+      className="flex w-[400px] shrink-0 flex-col border-l-hairline border-chrome-950 bg-chassis-900"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onCancel();
+        }
+      }}
+    >
+      <header className="flex h-14 shrink-0 items-center gap-2 bg-chassis-800 px-4">
+        <h2 className="text-large font-semibold text-text-hi">{onDelete ? "Edit host" : "New host"}</h2>
+        <button
+          type="button"
+          onClick={onCancel}
+          aria-label="Close panel (Esc)"
+          title="Close (Esc)"
+          className="ml-auto flex h-8 w-8 items-center justify-center rounded text-text-lo transition-colors duration-hover hover:bg-chassis-800 hover:text-text-hi"
+        >
+          <IconPanelClose />
+        </button>
+      </header>
 
-        <div className="min-h-0 flex-1 overflow-auto p-4">
-          <Grid>
-            <L>name</L>
-            <T value={draft.name} onChange={(v) => patch({ name: v })} placeholder="linux-01" />
-            <L>address</L>
-            <T
-              value={draft.address}
-              onChange={(v) => patch({ address: v })}
-              placeholder="10.20.4.11"
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
+        <Card title="Address">
+          <div className="flex gap-2">
+            <Input inputRef={first} value={draft.address} onChange={(v) => patch({ address: v })} placeholder="IP or hostname" big />
+            <Input
+              value={String(draft.port)}
+              onChange={(v) => patch({ port: Number(v.replace(/\D/g, "")) || 0 })}
+              placeholder="22"
+              width="w-[76px]"
+              label="Port"
+              invalid={!portOk}
+              big
             />
-            <L>port</L>
-            <N value={draft.port} onChange={(v) => patch({ port: v })} />
-            <L>jump</L>
-            <T
-              value={draft.jump_host ?? ""}
-              onChange={(v) => patch({ jump_host: v.trim() || null })}
-              placeholder="user@bastion:22 (optional)"
-            />
-            <L>os</L>
-            <T value={draft.os} onChange={(v) => patch({ os: v })} placeholder="ubuntu 22.04" />
-            <L>environment</L>
-            <select
-              value={draft.environment}
-              onChange={(e) => patch({ environment: e.target.value as Environment })}
-              className="border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                         text-text-hi focus:border-amber-500 focus:outline-none"
-            >
-              {ENVIRONMENTS.map((e) => (
-                <option key={e} value={e}>
-                  {e}
-                </option>
-              ))}
-            </select>
-            <L>tags</L>
-            <T
-              value={draft.tags.join(", ")}
-              onChange={(v) =>
-                patch({ tags: v.split(",").map((t) => t.trim()).filter(Boolean) })
-              }
-              placeholder="app, eu-west"
-            />
-          </Grid>
+          </div>
+        </Card>
 
-          {/* ---- Identities ---- */}
-          <Section
-            title="identities"
-            hint="Each becomes an SFTP chip on the host row. Separate identities get separate transports (§8.1)."
-            onAdd={addIdentity}
-          />
-          {draft.identities.map((idn, i) => (
-            <div key={idn.id} className="mb-2 border-hairline border-bezel-500 p-2">
-              <Grid>
-                <L>name</L>
-                <T value={idn.name} onChange={(v) => patchIdentity(i, { name: v })} />
-                <L>user</L>
-                <T value={idn.user} onChange={(v) => patchIdentity(i, { user: v })} />
-                <L>key</L>
-                <select
-                  value={idn.key_path ?? ""}
-                  onChange={(e) => patchIdentity(i, { key_path: e.target.value || null })}
-                  className="num border-hairline border-bezel-500 bg-chassis-900 px-2 py-1
-                             text-micro text-text-hi focus:border-amber-500 focus:outline-none"
-                >
-                  <option value="">— none: agent, then password —</option>
-                  {keys.map((k) => (
-                    <option key={k.path} value={k.path}>
-                      {k.name} · {k.algorithm}
-                      {k.encrypted ? " · encrypted" : ""}
-                      {k.comment ? ` · ${k.comment}` : ""}
-                    </option>
-                  ))}
-                </select>
-                <L>agent</L>
-                <label className="flex items-center gap-2 text-small text-text-mid">
-                  <input
-                    type="checkbox"
-                    checked={idn.use_agent ?? true}
-                    onChange={(e) => patchIdentity(i, { use_agent: e.target.checked })}
-                  />
-                  offer the SSH agent&apos;s keys (after the key above, before a password)
-                </label>
-                <L>password</L>
-                <SecretPicker
-                  value={idn.password_ref ?? null}
-                  onChange={(v) => patchIdentity(i, { password_ref: v })}
-                  unlocked={vaultUnlocked}
-                  ids={vaultIds}
-                  emptyLabel="— ask at connect time —"
-                />
-                {/* Only for an encrypted key: a passphrase reference against an
-                    unencrypted key would never be used, and offering it invites
-                    the user to store a secret that does nothing. A key the
-                    scanner does not recognise gets the control anyway, because
-                    "unknown" is not the same as "unencrypted". */}
-                {idn.key_path &&
-                  (keys.find((k) => k.path === idn.key_path)?.encrypted ?? true) && (
-                    <>
-                      <L>passphrase</L>
-                      <SecretPicker
-                        value={idn.passphrase_ref ?? null}
-                        onChange={(v) => patchIdentity(i, { passphrase_ref: v })}
-                        unlocked={vaultUnlocked}
-                        ids={vaultIds}
-                        emptyLabel="— ask at connect time —"
-                      />
-                    </>
-                  )}
-                <L>read only</L>
-                <label className="flex items-center gap-2 text-small text-text-mid">
-                  <input
-                    type="checkbox"
-                    checked={idn.read_only ?? false}
-                    onChange={(e) => patchIdentity(i, { read_only: e.target.checked })}
-                  />
-                  disables mutating SFTP controls rather than hiding them
-                </label>
-              </Grid>
-              {draft.identities.length > 1 && (
+        <Card title="General">
+          <Input value={draft.name} onChange={(v) => patch({ name: v })} placeholder="Label (defaults to the address)" />
+          <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Environment">
+            {ENVIRONMENTS.map((e) => {
+              const on = draft.environment === e;
+              return (
                 <button
+                  key={e}
                   type="button"
-                  onClick={() =>
-                    setDraft((d) => ({
-                      ...d,
-                      identities: d.identities.filter((_, n) => n !== i),
-                    }))
-                  }
-                  className="mt-1 text-micro text-text-lo hover:text-red-500"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => patch({ environment: e })}
+                  className={`flex h-7 items-center gap-[6px] rounded border-hairline px-3 text-micro capitalize transition-colors duration-hover
+                    ${on ? "border-text-mid bg-chassis-700 text-text-hi" : "border-bezel-500 text-text-mid hover:bg-chassis-800"}`}
                 >
-                  remove identity
+                  <span className="h-2 w-2 rounded-full" style={{ background: ENV_COLOR[e] }} aria-hidden />
+                  {e}
                 </button>
-              )}
-            </div>
-          ))}
-
-          {/* ---- Forwards ---- */}
-          <Section
-            title="port forwards"
-            hint="Local (-L), remote (-R), and dynamic SOCKS (-D)."
-            onAdd={addForward}
+              );
+            })}
+          </div>
+          <Input
+            value={draft.tags.join(", ")}
+            onChange={(v) => patch({ tags: v.split(",").map((t) => t.trim()).filter(Boolean) })}
+            placeholder="Tags, comma separated"
           />
-          {draft.forwards.map((f, i) => (
-            <div key={f.id} className="mb-2 border-hairline border-bezel-500 p-2">
-              <Grid>
-                <L>name</L>
-                <T value={f.name} onChange={(v) => patchForward(i, { name: v })} />
-                <L>kind</L>
-                <select
-                  value={f.kind}
-                  onChange={(e) =>
-                    patchForward(i, { kind: e.target.value as StoredForward["kind"] })
-                  }
-                  className="border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                             text-text-hi focus:border-amber-500 focus:outline-none"
-                >
-                  <option value="local">local (-L)</option>
-                  <option value="dynamic">dynamic SOCKS5 (-D)</option>
-                  <option value="remote">remote (-R)</option>
-                </select>
-                <L>bind</L>
-                <div className="flex gap-1">
-                  <T
-                    value={f.bind_address}
-                    onChange={(v) => patchForward(i, { bind_address: v })}
-                  />
-                  <N value={f.bind_port} onChange={(v) => patchForward(i, { bind_port: v })} />
-                </div>
-                {(f.kind === "local" || f.kind === "remote") && (
-                  <>
-                    <L>target</L>
-                    <div className="flex gap-1">
-                      <T
-                        value={f.target_host ?? ""}
-                        onChange={(v) => patchForward(i, { target_host: v })}
-                        placeholder="10.20.9.4"
-                      />
-                      <N
-                        value={f.target_port ?? 0}
-                        onChange={(v) => patchForward(i, { target_port: v })}
-                      />
-                    </div>
-                  </>
-                )}
-                <L>on connect</L>
-                <label className="flex items-center gap-2 text-small text-text-mid">
-                  <input
-                    type="checkbox"
-                    checked={f.auto_start ?? false}
-                    onChange={(e) => patchForward(i, { auto_start: e.target.checked })}
-                  />
-                  start this forward as soon as the host connects
-                </label>
-              </Grid>
-              <button
-                type="button"
-                onClick={() =>
-                  setDraft((d) => ({ ...d, forwards: d.forwards.filter((_, n) => n !== i) }))
-                }
-                className="mt-1 text-micro text-text-lo hover:text-red-500"
-              >
-                remove forward
+        </Card>
+
+        <Card title="Login">
+          <Input value={main.user} onChange={(v) => patchIdentity(0, { user: v })} placeholder="Username" />
+          <KeySelect keys={keys} value={main.key_path ?? null} onChange={(v) => patchIdentity(0, { key_path: v })} />
+          {main.password_ref && !changingPw ? (
+            <div className="flex h-11 items-center gap-2 rounded border-hairline border-field-500 px-3">
+              <span className="min-w-0 flex-1 truncate text-small text-text-mid">Password saved in the vault</span>
+              <button type="button" onClick={() => setChangingPw(true)} className="text-small text-accent-500 hover:underline">
+                Change
+              </button>
+              <button type="button" onClick={() => patchIdentity(0, { password_ref: null })} className="text-small text-text-lo hover:text-red-500">
+                Remove
               </button>
             </div>
-          ))}
-        </div>
-
-        <footer className="flex items-center gap-2 border-t-hairline border-bezel-500 px-4 py-2">
-          {onDelete && (
-            <button
-              type="button"
-              onClick={onDelete}
-              className="text-small text-text-lo hover:text-red-500"
-            >
-              delete host
-            </button>
+          ) : (
+            <>
+              <input
+                type="password"
+                value={password}
+                autoComplete="off"
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Password (kept encrypted in the vault)"
+                aria-label="Password"
+                className="h-11 w-full min-w-0 rounded border-hairline border-field-500 bg-chassis-800 px-3 text-base text-text-hi placeholder:text-text-lo transition-colors duration-hover focus:border-accent-500 focus:outline-none"
+              />
+              {password && <VaultGate status={vault} onReady={vaultReady} />}
+              {!password && vaultUnlocked && vaultIds.length > 0 && (
+                <SecretPicker label="Or a saved password" value={main.password_ref ?? null} onChange={(v) => patchIdentity(0, { password_ref: v })} unlocked={vaultUnlocked} ids={vaultIds} />
+              )}
+            </>
           )}
-          <button
-            type="button"
-            onClick={onCancel}
-            className="ml-auto border-hairline border-bezel-500 px-3 py-1 text-small text-text-mid
-                       hover:border-text-lo"
+          {keyEncrypted(main.key_path) && (
+            <SecretPicker label="Key passphrase" value={main.passphrase_ref ?? null} onChange={(v) => patchIdentity(0, { passphrase_ref: v })} unlocked={vaultUnlocked} ids={vaultIds} />
+          )}
+        </Card>
+
+        <Card title="Options">
+          <Toggle label="Use SSH agent keys" hint="Tried after the key above, before a password" on={main.use_agent ?? true} onChange={(v) => patchIdentity(0, { use_agent: v })} />
+          <Toggle label="Read-only SFTP" hint="Upload, rename and delete are disabled" on={main.read_only ?? false} onChange={(v) => patchIdentity(0, { read_only: v })} />
+          <Toggle label="Connect through a jump host" on={jumpOn} onChange={setJumpOn}>
+            <Input value={draft.jump_host ?? ""} onChange={(v) => patch({ jump_host: v })} placeholder="user@bastion:22" />
+          </Toggle>
+          <Toggle
+            label="Port forwarding"
+            hint={
+              draft.forwards.length === 0
+                ? undefined
+                : forwardsOn
+                  ? `${draft.forwards.length} forward${draft.forwards.length === 1 ? "" : "s"}`
+                  : `Off: ${draft.forwards.length} saved forward${draft.forwards.length === 1 ? "" : "s"} will be removed on save`
+            }
+            on={forwardsOn}
+            onChange={setForwardsOn}
           >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!valid}
-            onClick={() => onSave(draft)}
-            className="border-hairline border-amber-500 bg-amber-900 px-3 py-1 text-small
-                       text-amber-500 disabled:opacity-40"
+            {draft.forwards.map((f, i) => (
+              <ForwardRow
+                key={f.id}
+                f={f}
+                onChange={(p) => patchForward(i, p)}
+                onRemove={() => setDraft((d) => ({ ...d, forwards: d.forwards.filter((_, n) => n !== i) }))}
+              />
+            ))}
+            <AddButton onClick={addForward}>Add forward</AddButton>
+          </Toggle>
+          <Toggle
+            label="More identities"
+            hint={
+              draft.identities.length < 2
+                ? "Other users or keys on this host"
+                : moreIdsOn
+                  ? `${draft.identities.length - 1} more`
+                  : `Off: ${draft.identities.length - 1} more identit${draft.identities.length === 2 ? "y" : "ies"} will be removed on save`
+            }
+            on={moreIdsOn}
+            onChange={(v) => {
+              setMoreIdsOn(v);
+              if (v && draft.identities.length < 2) addIdentity();
+            }}
           >
-            Save
-          </button>
-        </footer>
+            {draft.identities.slice(1).map((idn, k) => {
+              const i = k + 1;
+              return (
+                <div key={idn.id} className="flex flex-col gap-2 rounded border-hairline border-bezel-500 p-2">
+                  <div className="flex gap-2">
+                    <Input value={idn.name} onChange={(v) => patchIdentity(i, { name: v })} placeholder="Name" />
+                    <Input value={idn.user} onChange={(v) => patchIdentity(i, { user: v })} placeholder="Username" />
+                    <RemoveButton label={`Remove identity ${idn.name}`} onClick={() => setDraft((d) => ({ ...d, identities: d.identities.filter((_, n) => n !== i) }))} />
+                  </div>
+                  <KeySelect keys={keys} value={idn.key_path ?? null} onChange={(v) => patchIdentity(i, { key_path: v })} />
+                  <SecretPicker label="Password" value={idn.password_ref ?? null} onChange={(v) => patchIdentity(i, { password_ref: v })} unlocked={vaultUnlocked} ids={vaultIds} />
+                  {keyEncrypted(idn.key_path) && (
+                    <SecretPicker label="Key passphrase" value={idn.passphrase_ref ?? null} onChange={(v) => patchIdentity(i, { passphrase_ref: v })} unlocked={vaultUnlocked} ids={vaultIds} />
+                  )}
+                  <Check label="Use SSH agent keys" on={idn.use_agent ?? true} onChange={(v) => patchIdentity(i, { use_agent: v })} />
+                  <Check label="Read-only SFTP" on={idn.read_only ?? false} onChange={(v) => patchIdentity(i, { read_only: v })} />
+                </div>
+              );
+            })}
+            <AddButton onClick={addIdentity}>Add identity</AddButton>
+          </Toggle>
+          <Toggle label="Operating system label" on={osOn} onChange={setOsOn}>
+            <Input value={draft.os} onChange={(v) => patch({ os: v })} placeholder="ubuntu 22.04" />
+          </Toggle>
+        </Card>
+
+        {onDelete && <DeleteButton onDelete={onDelete} />}
       </div>
-    </div>
+
+      {saveError && <p className="shrink-0 px-4 pt-3 text-small text-red-500">{saveError}</p>}
+      <footer className="flex shrink-0 gap-2 border-t-hairline border-bezel-500 p-4">
+        <button
+          type="button"
+          disabled={!valid || saving}
+          onClick={() => void commit(onSave)}
+          className="h-11 flex-1 rounded bg-chassis-700 text-base font-medium text-text-hi transition-colors duration-hover hover:bg-field-500 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Save
+        </button>
+        <button
+          type="button"
+          disabled={!valid || saving}
+          onClick={() => void commit(onSaveAndConnect)}
+          className="h-11 flex-1 rounded bg-accent-500 text-base font-medium text-text-hi transition-colors duration-hover hover:brightness-110 disabled:cursor-not-allowed disabled:bg-rail-600 disabled:text-text-lo"
+        >
+          Save &amp; connect
+        </button>
+      </footer>
+    </aside>
   );
 }
 
-function Grid({ children }: { children: React.ReactNode }) {
+/* ---- model helpers --------------------------------------------------------- */
+
+function newIdentity(n: number): StoredIdentity {
+  return {
+    id: `i-${Date.now().toString(36)}-${n}`,
+    name: n === 0 ? "default" : `identity-${n + 1}`,
+    user: "",
+    key_path: null,
+    password_ref: null,
+    passphrase_ref: null,
+    read_only: false,
+  };
+}
+
+/** The login card edits the first identity, so there must be one. */
+function withIdentity(h: StoredHost): StoredHost {
+  return h.identities.length > 0 ? h : { ...h, identities: [newIdentity(0)] };
+}
+
+/* ---- pieces ---------------------------------------------------------------- */
+
+function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="mb-2 grid grid-cols-[92px_1fr] items-center gap-x-2 gap-y-2">{children}</div>
+    <section className="flex flex-col gap-3 rounded bg-chassis-800 p-4">
+      <h3 className="text-base font-semibold text-text-hi">{title}</h3>
+      {children}
+    </section>
   );
 }
 
-function L({ children }: { children: string }) {
-  return <span className="font-condensed uppercase text-eyebrow text-text-lo">{children}</span>;
-}
-
-function T({
+function Input({
   value,
   onChange,
   placeholder,
+  big,
+  width,
+  label,
+  invalid,
+  inputRef,
 }: {
   value: string;
   onChange: (v: string) => void;
-  placeholder?: string;
+  placeholder: string;
+  big?: boolean;
+  width?: string;
+  label?: string;
+  invalid?: boolean;
+  inputRef?: React.Ref<HTMLInputElement>;
 }) {
   return (
     <input
+      ref={inputRef}
       value={value}
       spellCheck={false}
       onChange={(e) => onChange(e.target.value)}
-      {...(placeholder ? { placeholder } : {})}
-      className="num min-w-0 flex-1 border-hairline border-bezel-500 bg-chassis-900 px-2 py-1
-                 text-small text-text-hi placeholder:text-text-lo
-                 focus:border-amber-500 focus:outline-none"
+      placeholder={placeholder}
+      aria-label={label ?? placeholder}
+      aria-invalid={invalid}
+      // w-full, not flex-1: in a column card flex-1 sets the height basis to
+      // 0 and squashes the field; in a row, w-full still shares the width.
+      className={`${width ?? "w-full min-w-0"} rounded border-hairline bg-chassis-800 px-3 text-base text-text-hi placeholder:text-text-lo transition-colors duration-hover focus:border-accent-500 focus:outline-none
+        ${big ? "h-12" : "h-11"} ${invalid ? "border-red-500" : "border-field-500"}`}
     />
   );
 }
 
-function N({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+function Check({ label, on, onChange }: { label: string; on: boolean; onChange: (v: boolean) => void }) {
   return (
-    <input
-      type="number"
-      value={value}
-      min={0}
-      max={65535}
-      onChange={(e) => onChange(Number(e.target.value))}
-      className="num w-24 border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                 text-text-hi focus:border-amber-500 focus:outline-none"
-    />
+    <label className="flex items-center justify-between gap-2 text-micro text-text-mid">
+      {label}
+      <Switch on={on} onChange={onChange} label={label} />
+    </label>
+  );
+}
+
+function KeySelect({ keys, value, onChange }: { keys: KeyInfo[]; value: string | null; onChange: (v: string | null) => void }) {
+  return (
+    <select
+      value={value ?? ""}
+      onChange={(e) => onChange(e.target.value || null)}
+      aria-label="SSH key"
+      className="num h-11 rounded border-hairline border-field-500 bg-chassis-800 px-2 text-base text-text-hi focus:border-accent-500 focus:outline-none"
+    >
+      <option value="">No key file (agent, then password)</option>
+      {keys.map((k) => (
+        <option key={k.path} value={k.path}>
+          {k.name} · {k.algorithm}
+          {k.encrypted ? " · encrypted" : ""}
+          {k.comment ? ` · ${k.comment}` : ""}
+        </option>
+      ))}
+    </select>
   );
 }
 
 /**
- * Attach a vault record to an identity, by **id only**.
- *
- * There is no command that returns a secret (§12.3), so this cannot show a
- * value even if it wanted to — it writes `vault:<id>` into the TOML and the
- * plaintext is decrypted natively at connect time.
- *
- * A locked vault still renders the current reference rather than an empty
- * control: hiding it would read as "no secret attached", which is the opposite
- * of the truth.
+ * Attach a vault record by **id only**: no command returns a secret (§12.3).
+ * A locked vault still shows the current reference: hiding it would read as
+ * "no secret attached", the opposite of the truth.
  */
-function SecretPicker({
-  value,
-  onChange,
-  unlocked,
-  ids,
-  emptyLabel,
-}: {
-  value: string | null;
-  onChange: (v: string | null) => void;
-  unlocked: boolean;
-  ids: string[];
-  emptyLabel: string;
-}) {
+function SecretPicker({ label, value, onChange, unlocked, ids }: { label: string; value: string | null; onChange: (v: string | null) => void; unlocked: boolean; ids: string[] }) {
   if (!unlocked) {
     return (
-      <p className="text-micro text-text-lo">
+      <p className="flex h-11 items-center rounded border-hairline border-dashed border-field-500 px-3 text-small text-text-lo">
         {value ? (
           <>
-            <span className="num text-amber-500">{refId(value)}</span> — unlock the vault to
-            change it
+            {label}: <span className="num mx-1 text-accent-500">{refId(value)}</span> (unlock the vault to change)
           </>
         ) : (
-          "unlock the vault to attach a stored secret"
+          `${label}: asked when you connect`
         )}
       </p>
     );
@@ -451,40 +479,85 @@ function SecretPicker({
     <select
       value={value ?? ""}
       onChange={(e) => onChange(e.target.value || null)}
-      className="num border-hairline border-bezel-500 bg-chassis-900 px-2 py-1
-                 text-micro text-text-hi focus:border-amber-500 focus:outline-none"
+      aria-label={label}
+      className="num h-11 rounded border-hairline border-field-500 bg-chassis-800 px-2 text-base text-text-hi focus:border-accent-500 focus:outline-none"
     >
-      <option value="">{emptyLabel}</option>
+      <option value="">{label}: ask when connecting</option>
       {ids.map((id) => (
         <option key={id} value={makeRef(id)}>
-          {id}
+          {label}: {id}
         </option>
       ))}
     </select>
   );
 }
 
-function Section({
-  title,
-  hint,
-  onAdd,
-}: {
-  title: string;
-  hint: string;
-  onAdd: () => void;
-}) {
+function ForwardRow({ f, onChange, onRemove }: { f: StoredForward; onChange: (p: Partial<StoredForward>) => void; onRemove: () => void }) {
+  const num = (v: string) => Number(v.replace(/\D/g, "")) || 0;
   return (
-    <div className="mb-2 mt-4 flex items-baseline gap-2 border-t-hairline border-bezel-500 pt-3">
-      <span className="font-condensed uppercase text-eyebrow text-text-mid">{title}</span>
-      <span className="text-micro text-text-lo">{hint}</span>
-      <button
-        type="button"
-        onClick={onAdd}
-        className="num ml-auto rounded border-hairline border-bezel-500 px-[5px] text-micro
-                   text-text-mid hover:border-amber-500 hover:text-amber-500"
-      >
-        + add
-      </button>
+    <div className="flex flex-col gap-2 rounded border-hairline border-bezel-500 p-2">
+      <div className="flex gap-2">
+        <select
+          value={f.kind}
+          onChange={(e) => onChange({ kind: e.target.value as StoredForward["kind"] })}
+          aria-label="Forward type"
+          className="h-11 rounded border-hairline border-field-500 bg-chassis-800 px-2 text-base text-text-hi focus:border-accent-500 focus:outline-none"
+        >
+          <option value="local">Local (-L)</option>
+          <option value="remote">Remote (-R)</option>
+          <option value="dynamic">SOCKS (-D)</option>
+        </select>
+        <Input value={f.name} onChange={(v) => onChange({ name: v })} placeholder="Name" />
+        <RemoveButton label={`Remove forward ${f.name}`} onClick={onRemove} />
+      </div>
+      <div className="flex items-center gap-2">
+        <Input value={String(f.bind_port || "")} onChange={(v) => onChange({ bind_port: num(v) })} placeholder="Local port" />
+        {f.kind !== "dynamic" && (
+          <>
+            <span className="text-text-lo">→</span>
+            <Input value={f.target_host ?? ""} onChange={(v) => onChange({ target_host: v })} placeholder="Target host" />
+            <Input value={String(f.target_port || "")} onChange={(v) => onChange({ target_port: num(v) })} placeholder="Port" width="w-[64px]" />
+          </>
+        )}
+      </div>
+      <Check label="Start when the host connects" on={f.auto_start ?? false} onChange={(v) => onChange({ auto_start: v })} />
     </div>
+  );
+}
+
+function AddButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} className="flex h-8 items-center gap-2 self-start rounded px-2 text-micro text-text-mid transition-colors duration-hover hover:bg-chassis-700 hover:text-text-hi">
+      <IconPlus size={12} />
+      {children}
+    </button>
+  );
+}
+
+function RemoveButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} aria-label={label} title={label} className="flex h-9 w-9 shrink-0 items-center justify-center rounded text-text-lo transition-colors duration-hover hover:bg-chassis-700 hover:text-red-500">
+      <IconTrash size={14} />
+    </button>
+  );
+}
+
+/** Two clicks within 3 s: one stray click must not delete a host. */
+function DeleteButton({ onDelete }: { onDelete: () => void }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = window.setTimeout(() => setArmed(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [armed]);
+  return (
+    <button
+      type="button"
+      onClick={() => (armed ? onDelete() : setArmed(true))}
+      className={`flex h-9 items-center justify-center gap-2 rounded text-small transition-colors duration-hover ${armed ? "bg-red-500 text-chassis-900" : "text-text-lo hover:bg-chassis-800 hover:text-red-500"}`}
+    >
+      <IconTrash size={14} />
+      {armed ? "Click again to delete this host" : "Delete host"}
+    </button>
   );
 }

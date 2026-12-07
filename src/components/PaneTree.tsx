@@ -166,9 +166,9 @@ function Branch({
     // Step 9: "2px amber border around every participating pane" in broadcast.
     // Focus alone gets a hairline, so the two states are never confusable.
     const border = broadcast
-      ? "border-2 border-amber-500"
+      ? "border-2 border-warn-500"
       : isFocused
-        ? "border-hairline border-amber-500"
+        ? "border-hairline border-accent-500"
         : "border-hairline border-bezel-500";
 
     return (

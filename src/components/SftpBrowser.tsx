@@ -90,8 +90,8 @@ export function SftpBrowser({ connection }: { connection: ConnectionInfo }) {
             title={canUpload ? `Upload ${localSel?.name ?? ""}` : "Select a local file or folder"}
             className="num w-full rounded border-hairline border-bezel-500 px-1 py-1 text-micro
                        text-text-mid disabled:opacity-30
-                       enabled:hover:border-amber-500 enabled:hover:bg-amber-900
-                       enabled:hover:text-amber-500"
+                       enabled:hover:border-accent-500 enabled:hover:bg-accent-900
+                       enabled:hover:text-accent-500"
           >
             → upload
           </button>
@@ -102,8 +102,8 @@ export function SftpBrowser({ connection }: { connection: ConnectionInfo }) {
             title={canDownload ? `Download ${remoteSel?.name ?? ""}` : "Select a remote file or folder"}
             className="num w-full rounded border-hairline border-bezel-500 px-1 py-1 text-micro
                        text-text-mid disabled:opacity-30
-                       enabled:hover:border-amber-500 enabled:hover:bg-amber-900
-                       enabled:hover:text-amber-500"
+                       enabled:hover:border-accent-500 enabled:hover:bg-accent-900
+                       enabled:hover:text-accent-500"
           >
             ← download
           </button>

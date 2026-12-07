@@ -66,7 +66,7 @@ export function ForwardsPanel({ connection }: { connection: ConnectionInfo | nul
             value={kind}
             onChange={(e) => setKind(e.target.value as "local" | "remote" | "dynamic")}
             className="border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                       text-text-hi focus:border-amber-500 focus:outline-none"
+                       text-text-hi focus:border-accent-500 focus:outline-none"
           >
             <option value="local">local (-L)</option>
             <option value="remote">remote (-R)</option>
@@ -88,7 +88,7 @@ export function ForwardsPanel({ connection }: { connection: ConnectionInfo | nul
                 spellCheck={false}
                 className="num w-40 border-hairline border-bezel-500 bg-chassis-900 px-2 py-1
                            text-small text-text-hi placeholder:text-text-lo
-                           focus:border-amber-500 focus:outline-none"
+                           focus:border-accent-500 focus:outline-none"
               />
             </Field>
             <Field label="target port">
@@ -103,8 +103,8 @@ export function ForwardsPanel({ connection }: { connection: ConnectionInfo | nul
             !connection || (kind !== "dynamic" && (!targetHost || !targetPort))
           }
           onClick={() => void start()}
-          className="border-hairline border-amber-500 bg-amber-900 px-3 py-1 text-small
-                     text-amber-500 disabled:opacity-40"
+          className="border-hairline border-accent-500 bg-accent-900 px-3 py-1 text-small
+                     text-accent-500 disabled:opacity-40"
         >
           Start
         </button>
@@ -191,7 +191,7 @@ function Num({ value, onChange }: { value: number; onChange: (v: number) => void
       max={65535}
       onChange={(e) => onChange(Number(e.target.value))}
       className="num w-24 border-hairline border-bezel-500 bg-chassis-900 px-2 py-1 text-small
-                 text-text-hi focus:border-amber-500 focus:outline-none"
+                 text-text-hi focus:border-accent-500 focus:outline-none"
     />
   );
 }

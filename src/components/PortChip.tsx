@@ -8,7 +8,7 @@ import type { Connection } from "@/types";
  * type directly. This is the whole product thesis made clickable."
  *
  * §0.6 spec: 11px Plex Mono uppercase, 3px radius, 1px bezel border, transparent
- * fill. Hover: amber-900 fill, amber-500 border and text.
+ * fill. Hover: accent-900 fill, accent-500 border and text.
  */
 export function PortChip({
   connection,
@@ -44,7 +44,7 @@ export function PortChip({
       className="num rounded border-hairline border-bezel-500 bg-transparent px-[5px]
                  uppercase text-micro leading-[14px] text-text-mid
                  transition-colors duration-hover
-                 hover:border-amber-500 hover:bg-amber-900 hover:text-amber-500"
+                 hover:border-accent-500 hover:bg-accent-900 hover:text-accent-500"
       style={{ letterSpacing: "var(--tracking-chip)" }}
     >
       {label}

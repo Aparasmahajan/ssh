@@ -26,14 +26,14 @@ pub struct Palette {
 impl Default for Palette {
     fn default() -> Self {
         Palette {
-            fg: 0xE8ECF2,     // --text-hi
-            bg: 0x14171C,     // --chassis-900
-            cursor: 0xF2A93B, // --amber-500
-            selection: 0xF2A93B,
+            fg: 0xECEDF2,     // near --text-hi
+            bg: 0x1D2033,     // --chassis-900 (Termius page navy)
+            cursor: 0x2091F6, // --accent-500
+            selection: 0x2091F6,
             selection_alpha: 82, // 0.32, the canvas path's SELECTION_ALPHA
             ansi: [
-                0x1B1F26, 0xE5484D, 0x4FD1C5, 0xF2A93B, 0x6B8AFD, 0xA78BFA, 0x4FD1C5, 0x9AA6B8, //
-                0x3A4252, 0xFF6369, 0x6EE7DB, 0xFFC46B, 0x8FA6FF, 0xC4B5FD, 0x7FE3DA, 0xE8ECF2,
+                0x282B3D, 0xE5484D, 0x4FD1C5, 0xF2A93B, 0x6B8AFD, 0xA78BFA, 0x4FD1C5, 0xA3A6B6, //
+                0x5A5E73, 0xFF6369, 0x6EE7DB, 0xFFC46B, 0x8FA6FF, 0xC4B5FD, 0x7FE3DA, 0xECEDF2,
             ],
         }
     }

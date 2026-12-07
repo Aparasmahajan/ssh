@@ -1,18 +1,25 @@
 import { create } from "zustand";
 import { load, save } from "@/lib/persist";
 
+/**
+ * The pages of the Home tab, in sidebar order (components/Sidebar.tsx). The
+ * ids are the old module ids, kept so saved layouts and the panels that send
+ * the user somewhere (`setActiveModule("workspace")`) keep working; the
+ * labels are what the sidebar shows. `extra` pages sit under "Extras": the
+ * core of the app is hosts and tunnels, the rest is there when you want it.
+ */
 export const MODULES = [
-  { id: "workspace", glyph: "⌘", label: "Workspace" },
-  { id: "sessions", glyph: "⇄", label: "Sessions" },
-  { id: "docker", glyph: "▣", label: "Docker" },
-  { id: "kubernetes", glyph: "⎈", label: "Kubernetes" },
-  { id: "databases", glyph: "⛁", label: "Databases" },
-  { id: "logs", glyph: "≣", label: "Logs" },
-  { id: "transfers", glyph: "⇅", label: "Transfers" },
-  { id: "settings", glyph: "⚙", label: "Settings" },
+  { id: "workspace", label: "Hosts", extra: false },
+  { id: "transfers", label: "Port Forwarding", extra: false },
+  { id: "logs", label: "Logs", extra: false },
+  { id: "docker", label: "Docker", extra: true },
+  { id: "kubernetes", label: "Kubernetes", extra: true },
+  { id: "databases", label: "Databases", extra: true },
 ] as const;
 
 export type ModuleId = (typeof MODULES)[number]["id"];
+
+const isModule = (id: unknown): id is ModuleId => MODULES.some((m) => m.id === id);
 
 /** UI_BUILD_GUIDE §0.5: tree is 260px, resizable 200–480. */
 export const TREE_MIN = 200;
@@ -67,7 +74,9 @@ function loadFor(workspaceId: string): Persisted {
     treeWidth: clampTree(stored.treeWidth ?? d.treeWidth),
     treeCollapsed: stored.treeCollapsed ?? d.treeCollapsed,
     inspectorCollapsed: stored.inspectorCollapsed ?? d.inspectorCollapsed,
-    activeModule: stored.activeModule ?? d.activeModule,
+    // A layout saved before a page was removed ("sessions", "settings")
+    // lands on Hosts rather than on nothing.
+    activeModule: isModule(stored.activeModule) ? stored.activeModule : d.activeModule,
   };
 }
 

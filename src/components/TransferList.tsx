@@ -168,7 +168,7 @@ function Row({ job: j, rate }: { job: Transfer; rate: number }) {
             >
               {j.method}
               {j.note && (
-                <span className="text-amber-500">
+                <span className="text-accent-500">
                   {j.note.startsWith("resumed") ? " · resumed" : " · fallback"}
                 </span>
               )}
@@ -185,7 +185,7 @@ function Row({ job: j, rate }: { job: Transfer; rate: number }) {
         {(running || j.state === "done") && (
           <div className="mt-[2px] h-[2px] w-full bg-bezel-500">
             <div
-              className={j.state === "done" ? "h-full bg-cyan-400" : "h-full bg-amber-500"}
+              className={j.state === "done" ? "h-full bg-cyan-400" : "h-full bg-accent-500"}
               style={{ width: `${j.state === "done" ? 100 : pct}%` }}
             />
           </div>
@@ -228,7 +228,7 @@ function Row({ job: j, rate }: { job: Transfer; rate: number }) {
           <button
             type="button"
             onClick={() => void transferStart(j.key, j.direction, j.source, j.target_dir, false)}
-            className="text-amber-500 hover:text-text-hi"
+            className="text-accent-500 hover:text-text-hi"
             title={
               j.direction === "download"
                 ? "Retry: continues from where it stopped if the remote file is unchanged and the partial file verifies"
@@ -244,7 +244,7 @@ function Row({ job: j, rate }: { job: Transfer; rate: number }) {
             onClick={() =>
               void transferStart(j.key, j.direction, j.source, j.target_dir, true)
             }
-            className="text-amber-500 hover:text-text-hi"
+            className="text-accent-500 hover:text-text-hi"
             title="Replace the existing target (a directory is merged, colliding files replaced)"
           >
             replace

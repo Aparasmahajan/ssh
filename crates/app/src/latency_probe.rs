@@ -225,7 +225,7 @@ fn run(app: tauri::AppHandle) -> Result<(), String> {
             last_poll = asked.elapsed();
             polls += 1;
             let Some(c) = got else { continue };
-            if is_amber(c) == want {
+            if is_cursor(c) == want {
                 break Some(t0.elapsed());
             }
             if !poll_gap.is_zero() {
@@ -347,14 +347,14 @@ fn pixel(conn: &impl Connection, win: u32, x: i16, y: i16) -> Option<(u8, u8, u8
     (d.len() >= 3).then(|| (d[2], d[1], d[0]))
 }
 
-/// `--amber-500` is #F2A93B.
-fn is_amber((r, g, b): (u8, u8, u8)) -> bool {
-    r > 215 && (140..=195).contains(&g) && b < 110
+/// The cursor colour, `--accent-500` #2091F6 (the render palette's `cursor`).
+fn is_cursor((r, g, b): (u8, u8, u8)) -> bool {
+    r < 70 && (120..=170).contains(&g) && b > 215
 }
 
-/// Top-left of the block cursor: the first amber pixel with a solid 5×10 amber
-/// block below and right of it. The pane's 1 px focus ring and the 2 px tab
-/// underline are amber too, but never that solid.
+/// Top-left of the block cursor: the first accent pixel with a solid 5×10
+/// accent block below and right of it. The pane's 1 px focus ring is accent
+/// too, but never that solid.
 fn find_cursor(conn: &impl Connection, win: u32) -> Result<(i16, i16), String> {
     let geo = conn.get_geometry(win).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
     let (w, h) = (geo.width as usize, geo.height as usize);
@@ -369,7 +369,7 @@ fn find_cursor(conn: &impl Connection, win: u32) -> Result<(i16, i16), String> {
     };
     for y in 0..h.saturating_sub(10) {
         for x in 0..w.saturating_sub(5) {
-            if is_amber(px(x, y)) && (0..10).all(|dy| (0..5).all(|dx| is_amber(px(x + dx, y + dy)))) {
+            if is_cursor(px(x, y)) && (0..10).all(|dy| (0..5).all(|dx| is_cursor(px(x + dx, y + dy)))) {
                 return Ok(((x + 1) as i16, (y + 2) as i16));
             }
         }
