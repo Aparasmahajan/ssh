@@ -944,3 +944,21 @@ Rules that came with it:
   name (`pgrep -x`) or by pid, and never by a pattern that could also match
   the desktop's own processes.
 
+### 18.27 Features are unified across the build, and serde names are shared
+
+- **A Cargo feature enabled anywhere is enabled everywhere.** Something in the
+  tree turns on serde_json's `unbounded_depth`, so in this binary
+  `serde_json::from_slice` on a response of a million `[` recurses until the
+  stack overflows, and `panic = "abort"` turns that into the app closing.
+  Anything that parses bytes from the network must not recurse on their
+  structure: `core-http/src/json.rs` validates and pretty-prints with an
+  explicit stack. Check `cargo tree -e features` before trusting a crate's
+  documented limits.
+- **One `#[serde(rename)]` renames for every format.** `rename = "request"` to
+  get `[[request]]` in a TOML file also renamed the field in the JSON the
+  webview received, and the page crashed on `undefined.map`. Keep the struct's
+  names for IPC; accept the file's spelling with `alias`, and write the file
+  through a separate serialisation struct (`core-store/src/api.rs`, `FileRef`).
+- A render error in one module panel used to blank the whole window, terminals
+  included. Panels are wrapped in `PanelBoundary` (ModuleKit), which also puts
+  the message on screen, where a webview with no console can be debugged.

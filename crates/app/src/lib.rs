@@ -3,6 +3,7 @@
 //! Everything the webview can invoke lives here; `src-tauri` is only the binary
 //! that owns `tauri.conf.json` and registers these.
 
+pub mod api;
 pub mod clipboard;
 pub mod db;
 pub mod docker;
@@ -83,6 +84,13 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         db_window,
         db_schema,
         db_set_view,
+        api_collections,
+        api_collection_save,
+        api_collection_delete,
+        api_send,
+        api_cancel,
+        api_body,
+        api_save_body,
         k8s_contexts,
         k8s_snapshot,
         k8s_action,
@@ -164,6 +172,7 @@ async fn app_reset() -> Result<usize, String> {
     db::close_all().await?;
     docker::stop();
     k8s::stop();
+    api::reset();
     Ok(n)
 }
 
@@ -478,6 +487,47 @@ async fn db_export(session: u32, sql: String) -> Result<db::Exported, String> {
 #[tauri::command]
 async fn db_cancel(session: u32) -> Result<(), String> {
     db::cancel(session).await
+}
+
+/* ---- API client ------------------------------------------------------------- */
+
+#[tauri::command]
+async fn api_collections() -> Result<Vec<opspilot_core_store::api::Collection>, String> {
+    api::collections().await
+}
+
+#[tauri::command]
+async fn api_collection_save(
+    collection: opspilot_core_store::api::Collection,
+) -> Result<Vec<opspilot_core_store::api::Collection>, String> {
+    api::save_collection(collection).await
+}
+
+#[tauri::command]
+async fn api_collection_delete(id: String) -> Result<Vec<opspilot_core_store::api::Collection>, String> {
+    api::delete_collection(id).await
+}
+
+/// Send a request. Variables are substituted and `vault:` values resolved
+/// here; nothing secret comes back (§18.14).
+#[tauri::command]
+async fn api_send(job: u32, spec: api::SendSpec) -> Result<api::Sent, String> {
+    api::send(job, spec).await
+}
+
+#[tauri::command]
+fn api_cancel(job: u32) {
+    api::cancel(job)
+}
+
+#[tauri::command]
+async fn api_body(id: u32, pretty: bool) -> Result<api::BodyView, String> {
+    api::body(id, pretty).await
+}
+
+#[tauri::command]
+async fn api_save_body(id: u32) -> Result<String, String> {
+    api::save_body(id).await
 }
 
 #[tauri::command]

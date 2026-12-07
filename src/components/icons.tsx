@@ -180,3 +180,10 @@ export const IconLock = ({ size }: P) => (
     <path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2" />
   </Svg>
 );
+
+/** API client: angle brackets around a slash. */
+export const IconApi = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M5 4.5 1.5 8 5 11.5M11 4.5 14.5 8 11 11.5M9.25 3 6.75 13" />
+  </Svg>
+);

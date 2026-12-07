@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { MODULES, useLayout, type ModuleId } from "@/state/layout";
 import { useSessions } from "@/state/sessions";
 import { CHORD, chordHint } from "@/lib/platform";
-import { IconDatabase, IconDocker, IconKey, IconKube, IconLogs, IconMenu, IconServer, IconTunnel } from "./icons";
+import { IconApi, IconDatabase, IconDocker, IconKey, IconKube, IconLogs, IconMenu, IconServer, IconTunnel } from "./icons";
 
 /**
  * The Home tab's navigation: labelled pages, core ones first, then "Extras"
@@ -19,6 +19,7 @@ const ICONS: Record<ModuleId, ReactNode> = {
   docker: <IconDocker />,
   kubernetes: <IconKube />,
   databases: <IconDatabase />,
+  api: <IconApi />,
 };
 
 export function Sidebar({ onOpenVault }: { onOpenVault: () => void }) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 
 /**
  * Small pieces shared by the Docker, Kubernetes and Databases surfaces, so the
@@ -243,4 +243,35 @@ export function useGenerationPoll<T extends { generation: number }>(
     };
   }, [fetch, ms, enabled]);
   return { data, error };
+}
+
+/**
+ * Contains a render error to the panel it happened in. Without it one bad
+ * response in the API client, say, unmounted the whole window: tabs, open
+ * terminals and all.
+ */
+export class PanelBoundary extends Component<{ name: string; children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`${this.props.name} panel crashed`, error, info.componentStack);
+  }
+
+  render() {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return (
+      <PaneMessage title={`The ${this.props.name} panel hit an error`}>
+        <p className="num whitespace-pre-wrap break-words text-red-500">{error.message}</p>
+        <p className="mt-2 text-text-lo">The rest of the app is unaffected.</p>
+        <div className="mt-3">
+          <ToolButton onClick={() => this.setState({ error: null })}>reload panel</ToolButton>
+        </div>
+      </PaneMessage>
+    );
+  }
 }

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { useLayout, type ModuleId } from "@/state/layout";
+import { MODULES, useLayout, type ModuleId } from "@/state/layout";
+import { PanelBoundary } from "./ModuleKit";
 
 /** Modules whose panel keeps state worth keeping (a DB connection and its
  *  result, a selected row) — kept mounted after first use. */
-const KEEP_MOUNTED: readonly ModuleId[] = ["docker", "databases", "kubernetes", "logs"];
+const KEEP_MOUNTED: readonly ModuleId[] = ["docker", "databases", "kubernetes", "logs", "api"];
 import { useSessions } from "@/state/sessions";
 import { CHORD, inTerminal, isAppChord } from "@/lib/platform";
 import { isFontZoomKey, useSettings } from "@/state/settings";
@@ -36,6 +37,7 @@ import { HostEditor } from "./HostEditor";
 import { ForwardsPanel } from "./ForwardsPanel";
 import { VaultPanel } from "./VaultPanel";
 import { DockerPanel } from "./DockerPanel";
+import { ApiPanel } from "./ApiPanel";
 import { DatabasesPanel } from "./DatabasesPanel";
 import { LogsPanel } from "./LogsPanel";
 import { FindBar } from "./FindBar";
@@ -315,10 +317,13 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
               KEEP_MOUNTED.map((m) =>
                 visited.includes(m) ? (
                   <div key={m} className={home && activeModule === m ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
-                    {m === "docker" && <DockerPanel active={home && activeModule === m} />}
-                    {m === "databases" && <DatabasesPanel active={home && activeModule === m} />}
-                    {m === "logs" && <LogsPanel active={home && activeModule === m} />}
-                    {m === "kubernetes" && <KubernetesPanel active={home && activeModule === m} />}
+                    <PanelBoundary name={MODULES.find((x) => x.id === m)?.label ?? m}>
+                      {m === "docker" && <DockerPanel active={home && activeModule === m} />}
+                      {m === "databases" && <DatabasesPanel active={home && activeModule === m} />}
+                      {m === "logs" && <LogsPanel active={home && activeModule === m} />}
+                      {m === "kubernetes" && <KubernetesPanel active={home && activeModule === m} />}
+                      {m === "api" && <ApiPanel active={home && activeModule === m} />}
+                    </PanelBoundary>
                   </div>
                 ) : null,
               )}

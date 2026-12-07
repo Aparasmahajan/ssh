@@ -26,6 +26,11 @@ opspilot-core-docker = { path = "../core-docker" }
 # the `tar` crate (pure Rust, no default features). Nothing runs at startup.
 opspilot-core-sftp = { path = "../core-sftp" }
 opspilot-core-db = { path = "../core-db" }
+# The API module's HTTP client. New code is the crate only: hyper, rustls and
+# the decoders it uses are already linked (see its Cargo.toml). `url` is also
+# already in the binary (kube, tauri); named here for query and form encoding.
+opspilot-core-http = { path = "../core-http" }
+url = "2"
 opspilot-core-kube = { path = "../core-kube" }
 # Only for the `kube::Client` type held in the per-context cache; the version
 # and features are set in core-kube.

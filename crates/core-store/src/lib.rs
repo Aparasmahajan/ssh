@@ -4,6 +4,7 @@
 //! > PC with confidence, diff it, or put it in git. Config files can."
 //!
 //! What is here:
+//!   · [`api`]   — saved API requests, one TOML file per collection
 //!   · [`paths`] — the portable/state split, atomic writes, `~` round-tripping
 //!   · [`model`] — hosts, identities, port forwards; TOML shapes
 //!   · [`store`] — load/save/upsert with schema-version refusal
@@ -14,6 +15,7 @@
 //!
 //! NOT here yet: the `rkyv` index cache (§12.4). Recorded in COMPLETED.md.
 
+pub mod api;
 pub mod databases;
 pub mod keys;
 pub mod model;

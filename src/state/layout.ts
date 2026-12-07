@@ -15,6 +15,7 @@ export const MODULES = [
   { id: "docker", label: "Docker", extra: true },
   { id: "kubernetes", label: "Kubernetes", extra: true },
   { id: "databases", label: "Databases", extra: true },
+  { id: "api", label: "API Client", extra: true },
 ] as const;
 
 export type ModuleId = (typeof MODULES)[number]["id"];

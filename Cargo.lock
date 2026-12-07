@@ -4507,6 +4507,7 @@ dependencies = [
  "libc",
  "opspilot-core-db",
  "opspilot-core-docker",
+ "opspilot-core-http",
  "opspilot-core-kube",
  "opspilot-core-log",
  "opspilot-core-sftp",
@@ -4520,6 +4521,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tokio",
+ "url",
  "x11rb",
 ]
 
@@ -4552,6 +4554,26 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+]
+
+[[package]]
+name = "opspilot-core-http"
+version = "0.1.0"
+dependencies = [
+ "brotli",
+ "brotli-decompressor",
+ "bytes",
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4613,6 +4635,7 @@ dependencies = [
  "notify",
  "rand 0.8.7",
  "serde",
+ "serde_json",
  "toml 0.9.12+spec-1.1.0",
  "zeroize",
 ]
