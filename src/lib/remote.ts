@@ -120,6 +120,9 @@ export const sftpRename = (key: string, from: string, to: string) =>
   invoke<void>("sftp_rename", { key, from, to });
 export const sftpRemove = (key: string, path: string, isDir: boolean) =>
   invoke<void>("sftp_remove", { key, path, isDir });
+/** `chmod`: only the mode is sent. */
+export const sftpChmod = (key: string, path: string, mode: number) =>
+  invoke<void>("sftp_chmod", { key, path, mode });
 
 /* ---- Transfers (§6) ------------------------------------------------------------ */
 
@@ -186,6 +189,7 @@ export const localRemove = (path: string, isDir: boolean) =>
   invoke<void>("local_remove", { path, isDir });
 export const localRename = (from: string, to: string) =>
   invoke<void>("local_rename", { from, to });
+export const localChmod = (path: string, mode: number) => invoke<void>("local_chmod", { path, mode });
 
 /* ---- Helpers ---------------------------------------------------------------- */
 

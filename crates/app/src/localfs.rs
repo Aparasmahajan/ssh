@@ -163,6 +163,22 @@ pub fn join(dir: &str, name: &str) -> String {
         .into_owned()
 }
 
+/// `chmod`. Windows has no mode bits (see [`permissions`]), so it says so
+/// rather than pretending to have changed something.
+pub fn chmod(path: &str, mode: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7777))
+            .map_err(|e| format!("{path}: {e}"))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = mode;
+        Err(format!("{path}: this platform has no Unix permission bits"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

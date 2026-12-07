@@ -69,9 +69,12 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
   }, [activeModule, visited]);
   const [stored, setStored] = useState<StoredHost[]>([]);
   const [editing, setEditing] = useState<StoredHost | null>(null);
-  const [connecting, setConnecting] = useState<{ prefill?: StoredHost; sftp?: boolean } | null>(
-    null,
-  );
+  const [connecting, setConnecting] = useState<{
+    prefill?: StoredHost;
+    sftp?: boolean;
+    /** For an SFTP pane: hand the connection back instead of opening a tab. */
+    resolve?: (c: ConnectionInfo | null) => void;
+  } | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [vaultOpen, setVaultOpen] = useState(false);
@@ -241,7 +244,16 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
   const session = () => {
     if (!IS_DESKTOP || !activeTab) return <SessionSurfacePlaceholder />;
     if (activeTab.kind === "sftp" && activeTab.connection) {
-      return <SftpBrowser connection={activeTab.connection} />;
+      return (
+        <SftpBrowser
+          key={activeTab.id}
+          connection={activeTab.connection}
+          hosts={stored}
+          onConnectHost={(h) =>
+            new Promise<ConnectionInfo | null>((resolve) => setConnecting({ prefill: pick(h), resolve }))
+          }
+        />
+      );
     }
     // Each tab owns a split tree; an unsplit tab is a tree with one leaf, so
     // there is no separate "single pane" path to keep in sync.
@@ -355,9 +367,14 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
         <ConnectDialog
           {...(connecting.prefill ? { prefill: connecting.prefill } : {})}
           {...(connecting.sftp ? { defaultSftp: true } : {})}
-          onCancel={() => setConnecting(null)}
+          {...(connecting.resolve ? { forPane: true } : {})}
+          onCancel={() => {
+            connecting.resolve?.(null);
+            setConnecting(null);
+          }}
           onConnected={(c, alsoSftp, passwordRef) => {
-            openRemote(c, alsoSftp ? "sftp" : "shell");
+            if (connecting.resolve) connecting.resolve(c);
+            else openRemote(c, alsoSftp ? "sftp" : "shell");
             // A password typed (and remembered) for a saved host: keep its
             // vault reference on the host, so the next connect asks nothing.
             const saved = stored.find((h) => h.id === connecting.prefill?.id);

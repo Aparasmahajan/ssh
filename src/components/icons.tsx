@@ -125,3 +125,58 @@ export const IconTrash = ({ size }: P) => (
     <path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4 4.25l.75 9.5h6.5l.75-9.5" />
   </Svg>
 );
+export const IconFile = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M4 1.75h5l3 3v9.5H4z" />
+    <path d="M9 1.75v3h3" />
+  </Svg>
+);
+export const IconLink = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M6.75 9.25a2.5 2.5 0 0 0 3.5 0l2-2a2.5 2.5 0 0 0-3.5-3.5l-.5.5" />
+    <path d="M9.25 6.75a2.5 2.5 0 0 0-3.5 0l-2 2a2.5 2.5 0 0 0 3.5 3.5l.5-.5" />
+  </Svg>
+);
+export const IconLaptop = ({ size }: P) => (
+  <Svg size={size}>
+    <rect x="3" y="3" width="10" height="7" rx="1" />
+    <path d="M1.5 12.75h13" />
+  </Svg>
+);
+export const IconArrowLeft = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M13 8H3M7 4 3 8l4 4" />
+  </Svg>
+);
+export const IconArrowRight = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M3 8h10M9 4l4 4-4 4" />
+  </Svg>
+);
+export const IconArrowUp = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M8 13V3M4 7l4-4 4 4" />
+  </Svg>
+);
+export const IconRefresh = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M13 8a5 5 0 1 1-1.5-3.55" />
+    <path d="M13 2.5v3h-3" />
+  </Svg>
+);
+export const IconDots = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M3.5 8h.01M8 8h.01M12.5 8h.01" strokeWidth={2.25} />
+  </Svg>
+);
+export const IconChevronDown = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M4 6l4 4 4-4" />
+  </Svg>
+);
+export const IconLock = ({ size }: P) => (
+  <Svg size={size}>
+    <rect x="3.25" y="7" width="9.5" height="6.75" rx="1" />
+    <path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2" />
+  </Svg>
+);

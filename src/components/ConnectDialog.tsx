@@ -47,6 +47,7 @@ export function ConnectDialog({
   onCancel,
   prefill,
   defaultSftp,
+  forPane,
 }: {
   /** `passwordRef`: the vault reference the password came from or was just
    *  saved to, so a saved host can keep it and never ask again. */
@@ -56,6 +57,8 @@ export function ConnectDialog({
   prefill?: StoredHost;
   /** Pre-tick "open the file browser" when an SFTP chip was the entry point. */
   defaultSftp?: boolean;
+  /** Connecting for an SFTP pane: no tab opens, so the terminal/SFTP choice is moot. */
+  forPane?: boolean;
 }) {
   const first = prefill?.identities[0];
   const [host, setHost] = useState(prefill?.address ?? "");
@@ -308,7 +311,7 @@ export function ConnectDialog({
             <Toggle label="Connect through a jump host" on={jumpOn} onChange={setJumpOn}>
               <Input value={jump} onChange={setJump} placeholder="user@bastion:22" />
             </Toggle>
-            <Toggle label="Open the file browser (SFTP)" hint="Instead of a terminal" on={openSftp} onChange={setOpenSftp} />
+            {!forPane && <Toggle label="Open the file browser (SFTP)" hint="Instead of a terminal" on={openSftp} onChange={setOpenSftp} />}
             <Toggle label="Use a named identity" hint="Its own connection and credentials on this host" on={identityOn} onChange={setIdentityOn}>
               <Input value={identity} onChange={setIdentity} placeholder="deploy" />
             </Toggle>
@@ -347,7 +350,7 @@ export function ConnectDialog({
             disabled={busy || !host.trim() || !user.trim() || needsUnlock}
             className="h-11 flex-1 rounded bg-accent-500 text-base font-medium text-text-hi transition-colors duration-hover hover:brightness-110 disabled:cursor-not-allowed disabled:bg-chassis-700 disabled:text-text-lo"
           >
-            {busy ? "Connecting…" : openSftp ? "Open files" : "Connect"}
+            {busy ? "Connecting…" : openSftp && !forPane ? "Open files" : "Connect"}
           </button>
         </footer>
       </form>

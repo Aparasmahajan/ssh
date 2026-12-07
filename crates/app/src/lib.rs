@@ -103,6 +103,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         sftp_mkdir,
         sftp_rename,
         sftp_remove,
+        sftp_chmod,
         transfer_start,
         transfer_list,
         transfer_cancel,
@@ -112,6 +113,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         local_mkdir,
         local_remove,
         local_rename,
+        local_chmod,
         workspace_list,
         workspace_load,
         config_generation,
@@ -666,6 +668,11 @@ async fn sftp_remove(key: String, path: String, is_dir: bool) -> Result<(), Stri
     .await
 }
 
+#[tauri::command]
+async fn sftp_chmod(key: String, path: String, mode: u32) -> Result<(), String> {
+    blocking(move || remote::sftp_chmod(&key, &path, mode)).await
+}
+
 /* ---- Transfers ------------------------------------------------------------ */
 
 /// Queue a transfer (§6). In-memory and a spawn, so synchronous is fine
@@ -735,6 +742,11 @@ async fn local_rename(from: String, to: String) -> Result<(), String> {
         localfs::rename(&from, &to)
     })
     .await
+}
+
+#[tauri::command]
+async fn local_chmod(path: String, mode: u32) -> Result<(), String> {
+    blocking(move || localfs::chmod(&path, mode)).await
 }
 
 /* ---- Workspace, keys, forwards --------------------------------------------- */

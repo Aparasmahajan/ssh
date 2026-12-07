@@ -460,12 +460,17 @@ pub fn sftp_remove(key: &str, path: &str, is_dir: bool) -> Result<(), String> {
     with_sftp(key, move |s| {
         Box::pin(async move {
             if is_dir {
-                s.remove_dir(&p).await
+                s.remove_tree(&p).await
             } else {
                 s.remove_file(&p).await
             }
         })
     })
+}
+
+pub fn sftp_chmod(key: &str, path: &str, mode: u32) -> Result<(), String> {
+    let p = path.to_string();
+    with_sftp(key, move |s| Box::pin(async move { s.set_mode(&p, mode).await }))
 }
 
 #[cfg(test)]

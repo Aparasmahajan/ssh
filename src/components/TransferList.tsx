@@ -10,7 +10,7 @@ import {
 } from "@/lib/remote";
 
 /**
- * The transfer queue for one connection (CLAUDE.md §6).
+ * The transfer queue for the connections on screen (CLAUDE.md §6).
  *
  * Sampled, never pushed (§13.1 rule 8): 10 Hz while anything is moving, 1 Hz
  * when idle. Rates are a 1 s EWMA in tabular figures (§14.6), because a number
@@ -20,13 +20,16 @@ import {
  * waited nine minutes in WinSCP deserves to know why this took eleven seconds.
  */
 export function TransferList({
-  connectionKey,
+  keys,
   onFinished,
 }: {
-  connectionKey: string;
-  /** A transfer on this connection finished: re-list the panes. */
+  /** Connections whose transfers are shown. */
+  keys: string[];
+  /** A transfer on one of them finished: re-list the panes. */
   onFinished: () => void;
 }) {
+  // One string, so the sampling loop restarts only when the set changes.
+  const keySet = keys.join("\n");
   const [jobs, setJobs] = useState<Transfer[]>([]);
   const [error, setError] = useState<string | null>(null);
   const rates = useRef(new Map<number, { bytes: number; at: number; rate: number }>());
@@ -52,7 +55,8 @@ export function TransferList({
       busy = true;
       let active = false;
       try {
-        const all = (await transferList()).filter((j) => j.key === connectionKey);
+        const wanted = new Set(keySet.split("\n"));
+        const all = (await transferList()).filter((j) => wanted.has(j.key));
         if (!live) return;
         const now = performance.now();
         let done = false;
@@ -103,7 +107,7 @@ export function TransferList({
       window.clearTimeout(timer);
       window.removeEventListener(TRANSFER_QUEUED, wake);
     };
-  }, [connectionKey]);
+  }, [keySet]);
 
   if (jobs.length === 0 && !error) return null;
   const anyFinished = jobs.some((j) => j.state !== "queued" && j.state !== "running");

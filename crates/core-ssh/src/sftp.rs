@@ -195,6 +195,48 @@ impl Sftp {
             .map_err(|e| SshError::Sftp(e.to_string()))
     }
 
+    /// Delete a directory and everything under it, like `rm -r`.
+    ///
+    /// SFTP's `rmdir` removes only an empty directory, so this walks the tree
+    /// depth-first. Symlinks are removed, never followed: `readdir` reports
+    /// them as links (it lstats), so a link to `/` deletes the link and
+    /// nothing it points at. O(entries), one round trip per entry: a tree of
+    /// thousands of files is slow, but correct on every server, including
+    /// SFTP-only accounts that refuse an `rm -rf` over exec.
+    pub async fn remove_tree(&self, path: &str) -> Result<(), SshError> {
+        // An explicit stack rather than recursion: async recursion needs a box
+        // per level, and a deep tree must not grow the future without bound.
+        let mut stack = vec![(path.to_string(), false)];
+        while let Some((dir, listed)) = stack.pop() {
+            if listed {
+                self.remove_dir(&dir).await?;
+                continue;
+            }
+            stack.push((dir.clone(), true));
+            for e in self.list(&dir).await? {
+                let child = format!("{}/{}", dir.trim_end_matches('/'), e.name);
+                if e.kind == EntryKind::Dir {
+                    stack.push((child, false));
+                } else {
+                    self.remove_file(&child).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Set the permission bits (`chmod`). Only the mode is sent: per
+    /// CLAUDE.md §18.22, `FileAttributes::default()` would also set size 0
+    /// and truncate the file, so this starts from `empty()`.
+    pub async fn set_mode(&self, path: &str, mode: u32) -> Result<(), SshError> {
+        let mut attrs = russh_sftp::protocol::FileAttributes::empty();
+        attrs.permissions = Some(mode & 0o7777);
+        self.session
+            .set_metadata(path, attrs)
+            .await
+            .map_err(|e| SshError::Sftp(e.to_string()))
+    }
+
     pub async fn create_dir(&self, path: &str) -> Result<(), SshError> {
         self.session
             .create_dir(path)

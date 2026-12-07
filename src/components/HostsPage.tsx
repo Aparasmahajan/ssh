@@ -21,7 +21,7 @@ export const ENV_COLOR: Record<Environment, string> = {
 };
 
 /** The tile colour for a host's OS, as Termius shows it; a default otherwise. */
-function osColor(os: string): string {
+export function osColor(os: string): string {
   const o = os.toLowerCase();
   if (o.includes("ubuntu")) return "var(--os-ubuntu)";
   if (o.includes("debian")) return "var(--os-debian)";

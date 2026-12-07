@@ -345,6 +345,38 @@ fn a_damaged_part_or_a_changed_file_is_never_resumed() {
 
 /* ---- Benchmark ---------------------------------------------------------------- */
 
+/// The browser's delete and chmod, against OpenSSH: SFTP's rmdir takes only
+/// an empty directory, so a folder delete walks the tree, and must remove a
+/// symlink inside it without following it out of the tree.
+#[test]
+fn a_tree_deletes_without_following_links_and_chmod_sets_only_the_mode() {
+    let Some(e) = env("rmtree") else { return };
+    let t = e.connect(e.sshd.port);
+    let outside = e.dir("outside");
+    std::fs::write(outside.join("keep"), b"keep me").unwrap();
+    let doomed = e.dir("doomed");
+    make_tree(&doomed, 30, 64);
+    std::fs::create_dir_all(doomed.join("a/b/c")).unwrap();
+    std::fs::write(doomed.join("a/b/c/deep"), b"x").unwrap();
+    std::os::unix::fs::symlink(&outside, doomed.join("a/link-out")).unwrap();
+
+    let file = e.dir("modes").join("f");
+    std::fs::write(&file, b"twelve bytes").unwrap();
+
+    e.rt.block_on(async {
+        let sftp = t.open_sftp().await.unwrap();
+        sftp.remove_tree(&s(&doomed)).await.unwrap();
+        sftp.set_mode(&s(&file), 0o640).await.unwrap();
+    });
+
+    assert!(!doomed.exists(), "the whole tree is gone");
+    assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"keep me", "a link inside is removed, not followed");
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(&file).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o7777, 0o640);
+    assert_eq!(meta.len(), 12, "only the mode changes; FileAttributes::default() would truncate (§18.22)");
+}
+
 fn mbps(bytes: u64, d: Duration) -> f64 {
     bytes as f64 / d.as_secs_f64() / 1_000_000.0
 }

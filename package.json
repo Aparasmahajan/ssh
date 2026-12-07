@@ -20,7 +20,8 @@
     "test:keys": "esbuild scripts/test-keys.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/opspilot/test-keys.mjs --log-level=warning && node node_modules/.cache/opspilot/test-keys.mjs",
     "test:find": "esbuild scripts/test-find.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/opspilot/test-find.mjs --log-level=warning && node node_modules/.cache/opspilot/test-find.mjs",
     "test:hosts": "esbuild scripts/test-hosts.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/opspilot/test-hosts.mjs --log-level=warning && node node_modules/.cache/opspilot/test-hosts.mjs",
-    "test:sql": "esbuild scripts/test-sql-complete.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/opspilot/test-sql-complete.mjs --log-level=warning && node node_modules/.cache/opspilot/test-sql-complete.mjs"
+    "test:sql": "esbuild scripts/test-sql-complete.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/opspilot/test-sql-complete.mjs --log-level=warning && node node_modules/.cache/opspilot/test-sql-complete.mjs",
+    "test:fs": "esbuild scripts/test-fs-pane.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/opspilot/test-fs-pane.mjs --log-level=warning && node node_modules/.cache/opspilot/test-fs-pane.mjs"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.13.12",
