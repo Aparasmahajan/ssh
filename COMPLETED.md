@@ -2280,7 +2280,7 @@ Ordered by what it costs to not have.
 | 1.4 | **No PGO or BOLT.** | §14.4 | Needs CI, which does not exist. |
 | 1.5 | **No `vttest`/`esctest` corpus.** The 86 parser tests are hand-written. | §16 | The real conformance vectors are a download that was never authorised. |
 | 1.6 | ~~Predictive echo: end-to-end pixel timing.~~ **Measured (Phase 21):** keystroke → pixel over a 200 ms RTT, real zsh with plugins: **3.57 ms p50, 7.12 ms p90**, 0 of 244 keys unpredicted. p99 17.5 ms is the X server tail (Phase 20). | §1, §5.5 | — |
-| 1.7 | **Scrollback reflow.** Resize reflows the viewport; history is not re-wrapped. | §5.6 | Needs the lazy 1,000-row chunking §5.6 describes. |
+| 1.7 | ~~Scrollback reflow.~~ **Done:** history re-wraps lazily in 1,000-row chunks (`Scrollback::reflow_step`, driven from `snapshot`), the viewport synchronously. Closed since: rows that no longer fit after narrowing or shortening go to history instead of being dropped (`Grid::resize_spilling`); blank rows below the cursor go first, so a prompt at the top stays; a line cut by the top of the screen is joined with its start in history before re-wrapping (capped at 1,024 rows; a clear ends that line); a wide glyph never straddles a row (the row ends a cell early with a pad cell, dropped again on join); a wide glyph wrapped at the right edge now marks its row as continued; the cursor keeps its column past trimmed blanks. Property test `reflow_loses_splits_and_glues_nothing`: any text, any resizes, history plus screen read back equal to what was written. Not done: growing the height does not pull lines back from history (xterm's behaviour, not kitty's); a resize during pending wrap still drops the pending wrap. | §5.6 | — |
 
 ### 2. Security — known residual gaps
 
@@ -2288,7 +2288,7 @@ Ordered by what it costs to not have.
 |---|---|---|---|
 | 2.1 | **Secrets broker is not a separate process.** | §12.3 | D-23. Mitigated, not solved: no command returns a secret, so a webview XSS cannot exfiltrate one — but it can still list names, overwrite them, and connect as the user, and nothing contains a compromise of the native side. |
 | 2.2 | **No `mlock`/`VirtualLock`.** Memory is zeroized but not page-locked. | §12.3 | A derived key can reach the page file. Needs platform bindings `core-store` does not have. |
-| 2.3 | **No OS-keychain convenience wrap.** | §12.3 | D-22. Deliberate. The master password is typed every unlock (15-min idle timeout). Adding the wrap later is additive; an unopenable vault has no recovery, so this is the safe direction to be incomplete in. |
+| 2.3 | ~~No OS-keychain convenience wrap.~~ **Done (D-31, supersedes D-22):** auto-unlock from the OS keychain, per machine, on by default; the password stays the root of trust and `a_vault_opens_on_a_different_machine` still holds. No biometric gate: Secret Service has none. | §12.3 | — |
 | 2.4 | **No keyboard-interactive/MFA.** Agent auth is done (Phase 18). | — | Not started. |
 | 2.5 | ~~No jump hosts.~~ **Done:** ProxyJump-style `[user@]host[:port]` in the connect dialog and host editor (`Host::jump_host`). The target's session runs in a `direct-tcpip` channel on the bastion (`Transport::connect_via`), its host key verified as for a direct connection; the bastion gets key and agent auth only, never the target's password; a route through a bastion is its own pool entry. Live test `tests/live_jump.rs`. One hop only. | — | — |
 

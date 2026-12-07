@@ -387,6 +387,9 @@ never crosses the IPC boundary at all.
 
 ### D-22 — the vault has no OS-keychain integration at all, not even optional
 
+**Superseded by D-31.** The risk named below is guarded by the test it
+names, which still passes: the keychain copy is never the root of trust.
+
 §12.3 permits one: the keychain may hold a **wrapped copy** of the derived key as
 a local biometric convenience, absent on a new machine, re-wrapped after a password
 unlock. That design is sound, and it is not implemented.
