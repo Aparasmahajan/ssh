@@ -15,6 +15,7 @@ pub mod keys;
 pub(crate) mod latency_probe;
 pub mod localfs;
 pub mod logs;
+pub mod keychain;
 pub mod remote;
 pub mod session;
 pub mod shells;
@@ -121,6 +122,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         app_stats,
         session_stats,
         vault_status,
+        vault_set_auto_unlock,
         vault_create,
         vault_unlock,
         vault_lock,
@@ -915,8 +917,15 @@ fn app_stats() -> AppStats {
 /// boundary: no command returns a secret. Authentication is done by sending the
 /// reference `vault:prod/deploy`, which `remote::connect` resolves natively.
 #[tauri::command]
-fn vault_status() -> vault::VaultStatus {
-    vault::status()
+async fn vault_status() -> Result<vault::VaultStatus, String> {
+    // Async: status may ask the OS keychain (D-Bus) to auto-unlock, which
+    // must not run on the UI thread (§18.19).
+    blocking(|| Ok(vault::status())).await
+}
+
+#[tauri::command]
+async fn vault_set_auto_unlock(on: bool) -> Result<vault::VaultStatus, String> {
+    blocking(move || vault::set_auto_unlock(on)).await
 }
 
 #[tauri::command]

@@ -37,6 +37,27 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 struct State {
     vault: Option<Vault>,
     last_used: Instant,
+    /// Locked by the user's own Lock: no auto-unlock until they unlock again,
+    /// or Lock would be undone by the next status poll.
+    user_locked: bool,
+    /// The keychain was already asked during this locked spell. Asked once,
+    /// not on every 5 s status poll; reset whenever the vault locks.
+    tried_keychain: bool,
+    keychain: Keychain,
+}
+
+/// Where the auto-unlock key stands on this machine (crate::keychain).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Keychain {
+    /// Turned off by the user on this machine.
+    Off,
+    /// A key is stored; the vault opens without the master password.
+    Remembered,
+    /// Not stored yet (unlock once with the master password to store it).
+    NotRemembered,
+    /// No keychain service answered (no Secret Service daemon, say).
+    Unavailable,
 }
 
 fn state() -> MutexGuard<'static, State> {
@@ -45,6 +66,9 @@ fn state() -> MutexGuard<'static, State> {
         Mutex::new(State {
             vault: None,
             last_used: Instant::now(),
+            user_locked: false,
+            tried_keychain: false,
+            keychain: Keychain::NotRemembered,
         })
     })
     .lock()
@@ -58,13 +82,75 @@ fn audit() -> AuditLog {
     AuditLog::new(AuditLog::default_path())
 }
 
-/// Borrow the unlocked vault, enforcing the idle timeout first.
-fn with_vault<T>(f: impl FnOnce(&mut Vault) -> Result<T, VaultError>) -> Result<T, String> {
-    let mut s = state();
+/// Lock after the idle timeout. With auto-unlock on, the next use reopens it
+/// from the keychain, so the key is out of RAM while idle at no cost to the
+/// user.
+fn expire(s: &mut State) {
     if s.vault.is_some() && s.last_used.elapsed() > IDLE_TIMEOUT {
         s.vault = None;
+        s.tried_keychain = false;
         let _ = audit().append(AuditAction::Locked, "idle-timeout");
     }
+}
+
+/// Open the vault from the keychain copy of its key, if that is on, stored,
+/// and still current. Once per locked spell. Blocking IPC: callers are off the
+/// UI thread (every vault command but `lock` runs on the blocking pool).
+fn auto_unlock(s: &mut State) {
+    if s.vault.is_some() || s.user_locked || s.tried_keychain {
+        return;
+    }
+    if !crate::keychain::enabled() {
+        s.keychain = Keychain::Off;
+        return;
+    }
+    s.tried_keychain = true;
+    let path = Vault::default_path();
+    if !Vault::exists(&path) {
+        return;
+    }
+    match crate::keychain::load(&path) {
+        Ok(Some(key)) => match Vault::open_with_key(&path, key.as_bytes()) {
+            Ok(v) => {
+                let _ = audit().append(AuditAction::Unlocked, "keychain");
+                s.vault = Some(v);
+                s.last_used = Instant::now();
+                s.keychain = Keychain::Remembered;
+            }
+            // The password changed elsewhere (another machine, a synced
+            // vault.bin): the copy is stale. Drop it; the next unlock re-wraps.
+            Err(VaultError::WrongPassword) => {
+                let _ = crate::keychain::forget(&path);
+                s.keychain = Keychain::NotRemembered;
+            }
+            // Damaged file and the like: the password path reports it properly.
+            Err(_) => {}
+        },
+        Ok(None) => s.keychain = Keychain::NotRemembered,
+        Err(_) => s.keychain = Keychain::Unavailable,
+    }
+}
+
+/// Store the open vault's key in the keychain, if auto-unlock is on.
+fn remember(s: &mut State) {
+    if !crate::keychain::enabled() {
+        s.keychain = Keychain::Off;
+        return;
+    }
+    if let Some(v) = &s.vault {
+        s.keychain = match crate::keychain::store(&Vault::default_path(), &v.root_key()) {
+            Ok(()) => Keychain::Remembered,
+            Err(_) => Keychain::Unavailable,
+        };
+    }
+}
+
+/// Borrow the unlocked vault, enforcing the idle timeout and trying the
+/// keychain first.
+fn with_vault<T>(f: impl FnOnce(&mut Vault) -> Result<T, VaultError>) -> Result<T, String> {
+    let mut s = state();
+    expire(&mut s);
+    auto_unlock(&mut s);
     let v = s.vault.as_mut().ok_or("the vault is locked")?;
     let out = f(v).map_err(|e| e.to_string())?;
     s.last_used = Instant::now();
@@ -81,16 +167,18 @@ pub struct VaultStatus {
     /// Portable display path, for the settings pane.
     pub path: String,
     pub idle_timeout_secs: u64,
+    /// Auto-unlock from the OS keychain is on for this machine.
+    pub auto_unlock: bool,
+    pub keychain: Keychain,
 }
 
 pub fn status() -> VaultStatus {
     let mut s = state();
-    if s.vault.is_some() && s.last_used.elapsed() > IDLE_TIMEOUT {
-        s.vault = None;
-        // The status poll is what usually notices the timeout first, since the
-        // rail calls it every 5s while nothing else touches the vault.
-        let _ = audit().append(AuditAction::Locked, "idle-timeout");
-    }
+    // The status poll is what usually notices the timeout first, since the
+    // rail calls it every 5s while nothing else touches the vault. It is also
+    // what opens the vault from the keychain at startup.
+    expire(&mut s);
+    auto_unlock(&mut s);
     let path = Vault::default_path();
     VaultStatus {
         exists: Vault::exists(&path),
@@ -98,6 +186,8 @@ pub fn status() -> VaultStatus {
         records: s.vault.as_ref().map(|v| v.len()).unwrap_or(0),
         path: path.display().to_string(),
         idle_timeout_secs: IDLE_TIMEOUT.as_secs(),
+        auto_unlock: crate::keychain::enabled(),
+        keychain: s.keychain,
     }
 }
 
@@ -114,6 +204,9 @@ pub fn create(password: String) -> Result<VaultStatus, String> {
     let mut s = state();
     s.vault = Some(v);
     s.last_used = Instant::now();
+    s.user_locked = false;
+    s.tried_keychain = true;
+    remember(&mut s);
     drop(s);
     Ok(status())
 }
@@ -126,6 +219,9 @@ pub fn unlock(password: String) -> Result<VaultStatus, String> {
             let mut s = state();
             s.vault = Some(v);
             s.last_used = Instant::now();
+            s.user_locked = false;
+            s.tried_keychain = true;
+            remember(&mut s);
             drop(s);
             Ok(status())
         }
@@ -138,7 +234,12 @@ pub fn unlock(password: String) -> Result<VaultStatus, String> {
 }
 
 pub fn lock() -> VaultStatus {
-    let was_unlocked = state().vault.take().is_some();
+    let was_unlocked = {
+        let mut s = state();
+        // Stays locked until the user unlocks: the keychain must not undo it.
+        s.user_locked = true;
+        s.vault.take().is_some()
+    };
     // Only log a lock that actually locked something; a UI that calls this on
     // close would otherwise fill the log with no-ops.
     if was_unlocked {
@@ -186,6 +287,24 @@ pub fn change_password(new_password: String) -> Result<VaultStatus, String> {
     }
     with_vault(|v| v.change_password(&new_password))?;
     let _ = audit().append(AuditAction::PasswordChanged, "");
+    // The old keychain copy no longer opens anything; replace it.
+    remember(&mut state());
+    Ok(status())
+}
+
+/// Turn auto-unlock on or off for this machine. Off deletes the stored key;
+/// on stores it now if the vault is open, else at the next unlock.
+pub fn set_auto_unlock(on: bool) -> Result<VaultStatus, String> {
+    crate::keychain::set_enabled(on)?;
+    {
+        let mut s = state();
+        if on {
+            remember(&mut s);
+        } else {
+            crate::keychain::forget(&Vault::default_path())?;
+            s.keychain = Keychain::Off;
+        }
+    }
     Ok(status())
 }
 
@@ -248,7 +367,13 @@ pub(crate) fn resolve(reference: &str) -> Result<Option<String>, String> {
 /// True when a reference needs an unlocked vault, so the UI can prompt *before*
 /// starting a connect rather than failing halfway through one.
 pub fn needs_unlock(reference: &str) -> bool {
-    reference.starts_with(REF_PREFIX) && state().vault.is_none()
+    if !reference.starts_with(REF_PREFIX) {
+        return false;
+    }
+    let mut s = state();
+    expire(&mut s);
+    auto_unlock(&mut s);
+    s.vault.is_none()
 }
 
 /// Test-only: the KDF the app uses. Exposed so a test can assert the shipped

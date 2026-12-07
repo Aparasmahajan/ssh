@@ -96,10 +96,16 @@ pub async fn open(profile_id: String, password: Option<String>) -> Result<Opened
     // Resolved here, natively; the secret never crosses IPC (§18.14).
     let password = match p.password_ref.as_deref() {
         Some(r) if !r.is_empty() => {
-            if crate::vault::needs_unlock(r) {
-                return Err(format!("unlock the vault to use {r}"));
-            }
-            crate::vault::resolve(r)?
+            // On the blocking pool: opening the vault may ask the OS keychain,
+            // blocking IPC that must not run on a tokio worker.
+            let r = r.to_string();
+            blocking(move || {
+                if crate::vault::needs_unlock(&r) {
+                    return Err(format!("unlock the vault to use {r}"));
+                }
+                crate::vault::resolve(&r)
+            })
+            .await?
         }
         _ => password.filter(|s| !s.is_empty()),
     };

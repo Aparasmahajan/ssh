@@ -536,3 +536,44 @@ or `no-verify` (encrypted, certificate unchecked, labelled in the UI). rustls on
 the `ring` provider (§18.7). With TLS on, a server that refuses it fails the
 connect: Postgres runs with `sslmode=require`, never `prefer`, which would
 silently downgrade. The remote-plaintext warning remains for `off`.
+
+---
+
+### D-31 — the vault unlocks from the OS keychain, on by default, per machine
+
+§12.3 allows the OS keychain to hold a copy of the derived key "as a local
+convenience" and forbids making it the root of trust. That is what this is
+(`crates/app/src/keychain.rs`, `Vault::open_with_key`):
+- the key reaches the keychain only after the master password derived it
+  (create, unlock, change password);
+- one entry per vault file path, so a portable install on a USB stick does not
+  share a key with the main install;
+- a new machine has no copy and falls back to the password;
+- a stale copy (the password changed elsewhere, or a synced `vault.bin`) fails
+  the verifier like a wrong password, and is deleted.
+
+The choice is stored per machine, as a marker file in the state dir (§12.1's
+do-not-copy half). Copying the config never carries "unlock without asking"
+to another PC. Turning it off deletes the stored key.
+
+**On by default**, because a prompt for the master password at every launch
+and after every idle timeout was the main friction in using the vault. What
+that costs, stated plainly in the vault panel: anyone who can use the
+logged-in desktop session can open the vault. There is no biometric gate.
+§12.3 imagined one; Secret Service has none.
+
+Precise about "wrapped": the raw 32-byte root key is handed to the keychain,
+which encrypts it with the login keyring. OpsPilot adds no wrapping of its own.
+
+Behaviour that matters for the security boundary:
+- an explicit Lock stays locked until the user unlocks; auto-unlock does not
+  undo it on the next status poll;
+- the idle timeout still drops the key from RAM, and the next use reopens it
+  from the keychain;
+- the keychain is asked once per locked period, not on every 5 s poll;
+- every keychain call is blocking D-Bus IPC, so `vault_status` and the DB
+  password lookup moved onto the blocking pool (§18.19);
+- tests never touch the keychain (`cfg!(test)` turns it off), because they
+  drive the real vault commands and must not write to the developer's own
+  keyring;
+- the key never crosses IPC. §18.14's "no command returns a secret" holds.

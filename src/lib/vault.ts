@@ -21,6 +21,10 @@ export interface VaultStatus {
   records: number;
   path: string;
   idleTimeoutSecs: number;
+  /** Auto-unlock from the OS keychain is on for this machine. */
+  autoUnlock: boolean;
+  /** Where the keychain copy of the vault key stands. */
+  keychain: "off" | "remembered" | "not-remembered" | "unavailable";
 }
 
 export interface AuditRow {
@@ -43,6 +47,8 @@ function normalise(s: Record<string, unknown>): VaultStatus {
     records: Number(s.records ?? 0),
     path: String(s.path ?? ""),
     idleTimeoutSecs: Number(s.idle_timeout_secs ?? 0),
+    autoUnlock: Boolean(s.auto_unlock),
+    keychain: (String(s.keychain ?? "not-remembered") as VaultStatus["keychain"]),
   };
 }
 
@@ -54,6 +60,10 @@ export const vaultCreate = (password: string) =>
 
 export const vaultUnlock = (password: string) =>
   invoke<Record<string, unknown>>("vault_unlock", { password }).then(normalise);
+
+/** Turn keychain auto-unlock on or off for this machine (off deletes the key). */
+export const vaultSetAutoUnlock = (on: boolean) =>
+  invoke<Record<string, unknown>>("vault_set_auto_unlock", { on }).then(normalise);
 
 export const vaultLock = () =>
   invoke<Record<string, unknown>>("vault_lock").then(normalise);

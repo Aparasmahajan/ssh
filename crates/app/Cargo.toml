@@ -42,6 +42,13 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 #   "not your bug to fix in Rust".
 portable-pty = "0.8"
 
+# OS keychain for the vault's auto-unlock (crate::keychain, §12.3's "wrapped
+# copy of the derived key"). §16 note: small; on Linux it talks to the Secret
+# Service over libdbus, which the binary already links (dbus 0.9 is in the
+# lock file), with pure-Rust crypto for the session. Nothing is loaded at
+# startup; the first vault status poll asks the keychain, on the blocking pool.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
 # Linux clipboard, including PRIMARY (crate::clipboard). §16 note: zero cost —
 # Tauri already links gtk 0.18 on Linux for the window itself, so this only
 # makes the dependency nameable. Version must track Tauri's (see Cargo.lock).

@@ -103,6 +103,12 @@ pub fn parse_ref(reference: &str) -> Option<&str> {
 #[derive(Clone)]
 struct RootKey([u8; 32]);
 
+/// How [`Vault::open_from`] gets the root key.
+enum Unlock<'a> {
+    Password(&'a str),
+    Key(RootKey),
+}
+
 impl Drop for RootKey {
     fn drop(&mut self) {
         self.0.zeroize();
@@ -290,6 +296,23 @@ impl Vault {
     /// Note what is *not* a parameter: there is no machine key, no keychain
     /// handle, no salt. Everything needed is in the file.
     pub fn open(path: &Path, password: &str) -> Result<Vault, VaultError> {
+        Vault::open_from(path, Unlock::Password(password))
+    }
+
+    /// Open with the derived root key instead of the password: the OS
+    /// keychain convenience of §12.3, which keeps a wrapped copy of the key
+    /// (from [`Vault::root_key`]) so this machine can skip the password.
+    ///
+    /// The password stays the root of trust: the key is only ever obtained by
+    /// deriving it from the password first, a new machine has no copy, and a
+    /// stale copy (the password changed since) fails the verifier exactly as a
+    /// wrong password does.
+    pub fn open_with_key(path: &Path, key: &[u8]) -> Result<Vault, VaultError> {
+        let key: [u8; 32] = key.try_into().map_err(|_| VaultError::WrongPassword)?;
+        Vault::open_from(path, Unlock::Key(RootKey(key)))
+    }
+
+    fn open_from(path: &Path, unlock: Unlock<'_>) -> Result<Vault, VaultError> {
         let bytes = std::fs::read(path)?;
         let mut r = Reader::new(&bytes);
 
@@ -327,7 +350,10 @@ impl Vault {
         }
         salt.copy_from_slice(salt_bytes);
 
-        let key = derive(password, &salt, kdf)?;
+        let key = match unlock {
+            Unlock::Password(password) => derive(password, &salt, kdf)?,
+            Unlock::Key(key) => key,
+        };
 
         // Everything above feeds the KDF, so a tampered header produces a key
         // that cannot open this: the header is authenticated by consequence.
@@ -371,6 +397,13 @@ impl Vault {
             key,
             records,
         })
+    }
+
+    /// A copy of the derived root key, for the OS keychain to wrap (§12.3).
+    /// Zeroized on drop. Never log it, never send it to the webview: the app
+    /// hands it straight to the keychain.
+    pub fn root_key(&self) -> Secret {
+        Secret::new(self.key.0.to_vec())
     }
 
     /// Record ids only. Safe to show in the UI and safe to log.
@@ -834,6 +867,35 @@ mod tests {
         assert_eq!(v2.get("prod/deploy").unwrap().as_str().unwrap(), "hunter2");
         assert_eq!(v2.get("stage/db").unwrap().as_str().unwrap(), "s3cret");
         assert_eq!(v2.ids(), vec!["prod/deploy", "stage/db"]);
+    }
+
+    /// The keychain path (§12.3): the derived key opens the vault without
+    /// the password; a wrong, short or stale key is refused like a wrong
+    /// password, and the records under it are the same records.
+    #[test]
+    fn the_root_key_opens_the_vault_until_the_password_changes() {
+        let d = tmp("key");
+        let p = d.join("vault.bin");
+        let mut v = Vault::create_with(&p, "correct horse", fast()).unwrap();
+        v.set("prod/deploy", &Secret::from_string("hunter2".into())).unwrap();
+        v.save().unwrap();
+        let key = v.root_key();
+
+        let by_key = Vault::open_with_key(&p, key.as_bytes()).unwrap();
+        assert_eq!(by_key.get("prod/deploy").unwrap().as_str().unwrap(), "hunter2");
+        // The same key as the password derives, not merely one that works.
+        assert_eq!(Vault::open(&p, "correct horse").unwrap().root_key().as_bytes(), key.as_bytes());
+
+        let mut wrong = key.as_bytes().to_vec();
+        wrong[0] ^= 1;
+        assert!(matches!(Vault::open_with_key(&p, &wrong), Err(VaultError::WrongPassword)));
+        assert!(matches!(Vault::open_with_key(&p, &key.as_bytes()[..16]), Err(VaultError::WrongPassword)));
+
+        // A password change re-keys: the old copy no longer opens anything.
+        let mut v = Vault::open(&p, "correct horse").unwrap();
+        v.change_password("battery staple").unwrap();
+        assert!(matches!(Vault::open_with_key(&p, key.as_bytes()), Err(VaultError::WrongPassword)));
+        assert!(Vault::open_with_key(&p, v.root_key().as_bytes()).is_ok());
     }
 
     #[test]
