@@ -2361,6 +2361,15 @@ The order to work in. Rows marked [n] are explained below.
 - `npm run desktop:install` builds a release binary and installs it for the
   current user (`~/.local/bin`, a freedesktop launcher and icons), so OpsPilot
   appears in the desktop's application search. `-- --uninstall` removes it.
+  Both first remove earlier installs, so the menu shows one OpsPilot: the
+  `ops-pilot` system package from a bundled `.deb`/`.rpm` (through `sudo`,
+  or the command is printed when there is no terminal to ask in), and any
+  other OpsPilot launcher in `~/.local/share/applications`. A running
+  installed OpsPilot (matched by `/proc/<pid>/exe`, never a dev build) is
+  asked to quit, killed after 5 s, and started again after an install.
+  `-- --dry-run` prints what would happen. Checked in a scratch HOME on
+  Xephyr: install with the old copy running (quit cleanly, stray launcher
+  removed, new copy started), then uninstall with it running.
 
 - Root-level duplicates of `tokens.css`, `fonts.css` and `visual-check.spec.ts`
   should be deleted now that the installed copies are authoritative.
