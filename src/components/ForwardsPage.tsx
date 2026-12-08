@@ -100,7 +100,7 @@ export function ForwardsPage({
   );
 
   /** A live connection to `h`, connecting through the dialog if there is none. */
-  const connectionFor = async (h: StoredHost): Promise<ConnectionInfo | null> => (await openConnectionOf(h)) ?? connectHost(h);
+  const connectionFor = async (h: StoredHost): Promise<ConnectionInfo | null> => (await openConnectionOf(h, hosts)) ?? connectHost(h);
 
   const start = async ({ host, f }: Rule) => {
     setError(null);

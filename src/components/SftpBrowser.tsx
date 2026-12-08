@@ -7,6 +7,7 @@ import { fuzzyScore, NO_MATCH } from "@/lib/fuzzy";
 import { joinPath } from "@/lib/fsPane";
 import { IS_DESKTOP } from "@/lib/runtime";
 import { sshConnections, transferStart, type ConnectionInfo, type FsEntry } from "@/lib/remote";
+import { isReadOnly, openConnectionOf, savedHostFor } from "@/lib/hostConnection";
 import type { StoredHost } from "@/lib/workspace";
 
 /**
@@ -257,7 +258,9 @@ export function SftpBrowser({
             delete before.current[id];
             if (pick === "local") return setPanes((p) => ({ ...p, [id]: { kind: "local", label: "Local" } }));
             if ("key" in pick) return setPanes((p) => ({ ...p, [id]: remote(pick) }));
-            const c = await onConnectHost(pick);
+            // A saved host that is already connected opens on that
+            // connection (§8.1: a channel, not a handshake).
+            const c = (await openConnectionOf(pick, hosts)) ?? (await onConnectHost(pick));
             if (c) setPanes((p) => ({ ...p, [id]: remote(c) }));
           }}
         />
@@ -317,18 +320,15 @@ const hostKey = (t: PaneTarget) => (t.kind === "local" ? "local" : t.conn.key);
 /** A live connection as a pane target, named after its saved host when there is one. */
 function remoteTarget(c: ConnectionInfo, hosts: StoredHost[]): PaneTarget {
   const h = savedHostFor(c, hosts);
-  const idn = h?.identities.find((i) => i.name === c.identity);
   return {
     kind: "remote",
     conn: c,
     label: h?.name || `${c.user}@${c.host}`,
     os: h?.os ?? "",
-    readOnly: idn?.read_only === true,
+    // Any saved identity that claims this connection being read-only is
+    // enough: losing the flag is the failure that matters.
+    readOnly: isReadOnly(c, hosts),
   };
-}
-
-function savedHostFor(c: ConnectionInfo, hosts: StoredHost[]): StoredHost | undefined {
-  return hosts.find((h) => h.address === c.host && h.port === c.port && h.identities.some((i) => i.name === c.identity));
 }
 
 /**

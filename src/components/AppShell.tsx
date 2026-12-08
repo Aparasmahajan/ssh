@@ -10,6 +10,7 @@ import { CHORD, inTerminal, isAppChord } from "@/lib/platform";
 import { isFontZoomKey, useSettings } from "@/state/settings";
 import { IS_DESKTOP } from "@/lib/runtime";
 import type { ConnectionInfo } from "@/lib/remote";
+import { openConnectionOf } from "@/lib/hostConnection";
 import {
   configGeneration,
   emptyHost,
@@ -161,6 +162,22 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
   const connectHost = (h: StoredHost) =>
     new Promise<ConnectionInfo | null>((resolve) => setConnecting({ prefill: pick(h), resolve }));
 
+  /** Show a connection in the pinned SFTP tab, beside whatever it shows. */
+  const showInSftp = (c: ConnectionInfo) => {
+    setSftpOpen((o) => ({ conn: c, n: (o?.n ?? 0) + 1 }));
+    useSessions.getState().goSftp();
+  };
+
+  /**
+   * SFTP to a saved host: on its open connection if it has one (§8.1, no
+   * dialog and no handshake), else through the connect dialog.
+   */
+  const openSftpFor = async (h: StoredHost, identity?: string) => {
+    const c = await openConnectionOf(pick(h, identity), stored);
+    if (c) showInSftp(c);
+    else setConnecting({ prefill: pick(h, identity), sftp: true });
+  };
+
   /** Show the Keychain page (the vault lives there). */
   const openKeychain = () => {
     useLayout.getState().setActiveModule("keychain");
@@ -216,7 +233,7 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
         setConnecting({ prefill: pick(a.host, a.identity) });
         break;
       case "open-sftp":
-        setConnecting({ prefill: pick(a.host, a.identity), sftp: true });
+        void openSftpFor(a.host, a.identity);
         break;
       case "local-shell":
         openLocal("", "local shell");
@@ -259,7 +276,7 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
         hosts={stored}
         selectedId={editing?.id ?? null}
         onConnect={(h) => setConnecting({ prefill: pick(h) })}
-        onSftp={(h) => setConnecting({ prefill: pick(h), sftp: true })}
+        onSftp={(h) => void openSftpFor(h)}
         onEdit={setEditing}
         onNewHost={() => setEditing(emptyHost())}
         onLocalShell={() => openLocal("", "local shell")}
@@ -401,11 +418,8 @@ export function AppShell(_props: { fallbackHosts: readonly Host[] }) {
           }}
           onConnected={(c, alsoSftp, passwordRef) => {
             if (connecting.resolve) connecting.resolve(c);
-            else if (alsoSftp) {
-              // SFTP opens in the pinned SFTP tab, beside whatever it shows.
-              setSftpOpen((o) => ({ conn: c, n: (o?.n ?? 0) + 1 }));
-              useSessions.getState().goSftp();
-            } else openRemote(c, "shell");
+            else if (alsoSftp) showInSftp(c);
+            else openRemote(c, "shell");
             // A password typed (and remembered) for a saved host: keep its
             // vault reference on the host, so the next connect asks nothing.
             const saved = stored.find((h) => h.id === connecting.prefill?.id);

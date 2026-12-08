@@ -300,7 +300,7 @@ export function KeyPanel({
     setBusy(true);
     setResult(null);
     try {
-      const c = (await openConnectionOf(host)) ?? (await connectHost(host));
+      const c = (await openConnectionOf(host, hosts)) ?? (await connectHost(host));
       if (!c) return;
       const r = await keyAuthorize(c.key, k.path);
       setResult({
